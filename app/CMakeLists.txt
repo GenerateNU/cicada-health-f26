@@ -11,6 +11,7 @@ project(firepod)
 target_sources(app PRIVATE 
     src/main.c
     src/led_strip.c
+    src/states/states.c
 )
 
 target_include_directories(app PRIVATE include)
