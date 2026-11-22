@@ -16,7 +16,7 @@ Analog Devices Software License Agreement.
 *****************************************************************************/
 #ifndef _AMPEROMETRIC_H_
 #define _AMPEROMETRIC_H_
-#include "ad5940.H"
+#include "ad5940.h"
 #include "stdio.h"
 #include "string.h"
 #include "math.h"

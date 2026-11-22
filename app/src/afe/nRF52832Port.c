@@ -1,60 +1,29 @@
 /**  
- * @file       NUCLEOF411Port.c
- * @brief      ST NUCLEOF411 board port file.
- * @version    V0.2.0
- * @author     ADI
- * @date       March 2019
- * @par Revision History:
+ *
+ * nRF52832Port.c
+ *nRF52832 board port file.
  * 
- * Copyright (c) 2017-2019 Analog Devices, Inc. All Rights Reserved.
- * 
- * This software is proprietary to Analog Devices, Inc. and its licensors.
- * By using this software you agree to the terms of the associated
- * Analog Devices Software License Agreement.
 **/
 #include "ad5940.h"
-#include "stdio.h"
-#include "stm32f4xx_hal.h"
-
-/* Definition for STM32 SPI clock resources */
-#define AD5940SPI                          SPI1
-#define AD5940_CLK_ENABLE()                __HAL_RCC_SPI1_CLK_ENABLE()
-#define AD5940_SCK_GPIO_CLK_ENABLE()       __HAL_RCC_GPIOA_CLK_ENABLE()
-#define AD5940_MISO_GPIO_CLK_ENABLE()      __HAL_RCC_GPIOA_CLK_ENABLE()
-#define AD5940_MOSI_GPIO_CLK_ENABLE()      __HAL_RCC_GPIOA_CLK_ENABLE()
-#define AD5940_CS_GPIO_CLK_ENABLE()        __HAL_RCC_GPIOB_CLK_ENABLE()
-#define AD5940_RST_GPIO_CLK_ENABLE()       __HAL_RCC_GPIOB_CLK_ENABLE()
-#define AD5940_GP0INT_GPIO_CLK_ENABLE()    __HAL_RCC_GPIOA_CLK_ENABLE()
-
-#define AD5940SPI_FORCE_RESET()               __HAL_RCC_SPI1_FORCE_RESET()
-#define AD5940SPI_RELEASE_RESET()             __HAL_RCC_SPI1_RELEASE_RESET()
+#include <zephyr/kernel.h>
+#include <zephyr/device.h>
+#include <zephyr/devicetree.h>
+#include <zephyr/drivers/gpio.h>
+#include <zephyr/drivers/spi.h>
 
 /* Definition for AD5940 Pins */
-#define AD5940_SCK_PIN                     GPIO_PIN_5
-#define AD5940_SCK_GPIO_PORT               GPIOA
-#define AD5940_SCK_AF                      GPIO_AF5_SPI1
-#define AD5940_MISO_PIN                    GPIO_PIN_6
-#define AD5940_MISO_GPIO_PORT              GPIOA
-#define AD5940_MISO_AF                     GPIO_AF5_SPI1
-#define AD5940_MOSI_PIN                    GPIO_PIN_7
-#define AD5940_MOSI_GPIO_PORT              GPIOA
-#define AD5940_MOSI_AF                     GPIO_AF5_SPI1
+static const struct device *spi_dev = DEVICE_DT_GET(DT_NODELABEL(spi1));
+static const struct gpio_dt_spec cs  = GPIO_DT_SPEC_GET(DT_PATH(zephyr_user), ad5940_cs_gpios);
+static const struct gpio_dt_spec rst = GPIO_DT_SPEC_GET(DT_PATH(zephyr_user), ad5940_rst_gpios);
+static const struct gpio_dt_spec irq = GPIO_DT_SPEC_GET(DT_PATH(zephyr_user), ad5940_int_gpios);
 
-#define AD5940_CS_PIN                      GPIO_PIN_6
-#define AD5940_CS_GPIO_PORT                GPIOB
+static const struct spi_config spi_cfg = {
+    .frequency = 4000000,   /* 4 MHz for bring-up; max 12.5 MHz for the AD5940 */
+    .operation = SPI_OP_MODE_MASTER | SPI_WORD_SET(8) | SPI_TRANSFER_MSB,
+};
 
-#define AD5940_RST_PIN                     GPIO_PIN_0   //A3
-#define AD5940_RST_GPIO_PORT               GPIOB
-
-#define AD5940_GP0INT_PIN                  GPIO_PIN_10   //A3
-#define AD5940_GP0INT_GPIO_PORT            GPIOA
-#define AD5940_GP0INT_IRQn                 EXTI15_10_IRQn
-
-SPI_HandleTypeDef  SpiHandle;
-
-#define SYSTICK_MAXCOUNT ((1L<<24)-1) /* we use Systick to complete function Delay10uS(). This value only applies to NUCLEOF411 board. */
-#define SYSTICK_CLKFREQ   100000000L  /* Systick clock frequency in Hz. This only appies to NUCLEOF411 board */
-volatile static uint8_t ucInterrupted = 0;       /* Flag to indicate interrupt occurred */
+volatile static uint8_t ucInterrupted = 0;
+static struct gpio_callback gp0_cb;
 
 /**
 	@brief Using SPI to transmit N bytes and return the received bytes. This function targets to 
@@ -69,34 +38,37 @@ volatile static uint8_t ucInterrupted = 0;       /* Flag to indicate interrupt o
 **/
 void AD5940_ReadWriteNBytes(unsigned char *pSendBuffer,unsigned char *pRecvBuff,unsigned long length)
 {
-  HAL_SPI_TransmitReceive(&SpiHandle, pSendBuffer, pRecvBuff, length, (uint32_t)-1);
+    const struct spi_buf tx_buf = { .buf = pSendBuffer, .len = length };
+    const struct spi_buf rx_buf = { .buf = pRecvBuff,   .len = length };
+    const struct spi_buf_set tx = { .buffers = &tx_buf, .count = 1 };
+    const struct spi_buf_set rx = { .buffers = &rx_buf, .count = 1 };
+
+    spi_transceive(spi_dev, &spi_cfg, &tx, &rx);
 }
 
 void AD5940_CsClr(void)
 {
-  HAL_GPIO_WritePin(AD5940_CS_GPIO_PORT, AD5940_CS_PIN, GPIO_PIN_RESET);
+    gpio_pin_set_dt(&cs, 0);
 }
 
 void AD5940_CsSet(void)
 {
-  HAL_GPIO_WritePin(AD5940_CS_GPIO_PORT, AD5940_CS_PIN, GPIO_PIN_SET);
+  gpio_pin_set_dt(&cs, 1);
 }
 
 void AD5940_RstSet(void)
 {
-  HAL_GPIO_WritePin(AD5940_RST_GPIO_PORT, AD5940_RST_PIN, GPIO_PIN_SET);
+    gpio_pin_set_dt(&rst, 1);
 }
 
 void AD5940_RstClr(void)
 {
-  HAL_GPIO_WritePin(AD5940_RST_GPIO_PORT, AD5940_RST_PIN, GPIO_PIN_RESET);
+  gpio_pin_set_dt(&rst, 0);
 }
 
 void AD5940_Delay10us(uint32_t time)
 {
-  time/=100;
-  if(time == 0) time =1;
-  HAL_Delay(time);
+  k_busy_wait(time * 10);
 }
 
 uint32_t AD5940_GetMCUIntFlag(void)
@@ -110,80 +82,32 @@ uint32_t AD5940_ClrMCUIntFlag(void)
 	return 1;
 }
 
-uint32_t AD5940_MCUResourceInit(void *pCfg)
+/* MCU related external line interrupt service routine */
+static void gp0_isr(const struct device *dev, struct gpio_callback *cb, uint32_t pins)
 {
-  GPIO_InitTypeDef  GPIO_InitStruct;
-  
-  /* Step1, initialize SPI peripheral and its GPIOs for CS/RST */
-  AD5940_SCK_GPIO_CLK_ENABLE();
-  AD5940_MISO_GPIO_CLK_ENABLE();
-  AD5940_MOSI_GPIO_CLK_ENABLE();
-  AD5940_CS_GPIO_CLK_ENABLE();
-  AD5940_RST_GPIO_CLK_ENABLE();
-  /* Enable SPI clock */
-  AD5940_CLK_ENABLE(); 
-  
-  GPIO_InitStruct.Pin       = AD5940_SCK_PIN;
-  GPIO_InitStruct.Mode      = GPIO_MODE_AF_PP;
-  GPIO_InitStruct.Pull      = GPIO_PULLDOWN;
-  GPIO_InitStruct.Speed     = GPIO_SPEED_FREQ_VERY_HIGH;
-  GPIO_InitStruct.Alternate = AD5940_SCK_AF;
-  HAL_GPIO_Init(AD5940_SCK_GPIO_PORT, &GPIO_InitStruct);
-  
-  /* SPI MISO GPIO pin configuration  */
-  GPIO_InitStruct.Pin = AD5940_MISO_PIN;
-  GPIO_InitStruct.Alternate = AD5940_MISO_AF;
-  HAL_GPIO_Init(AD5940_MISO_GPIO_PORT, &GPIO_InitStruct);
-  
-  /* SPI MOSI GPIO pin configuration  */
-  GPIO_InitStruct.Pin = AD5940_MOSI_PIN;
-  GPIO_InitStruct.Alternate = AD5940_MOSI_AF;
-  HAL_GPIO_Init(AD5940_MOSI_GPIO_PORT, &GPIO_InitStruct);
-  /* SPI CS GPIO pin configuration  */
-  GPIO_InitStruct.Pin = AD5940_CS_PIN;
-  GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
-  HAL_GPIO_Init(AD5940_CS_GPIO_PORT, &GPIO_InitStruct);
-  
-  /* SPI RST GPIO pin configuration  */
-  GPIO_InitStruct.Pin = AD5940_RST_PIN;
-  HAL_GPIO_Init(AD5940_RST_GPIO_PORT, &GPIO_InitStruct);
-  
-  AD5940_CsSet();
-  AD5940_RstSet();
-  
-  /* Set the SPI parameters */
-  SpiHandle.Instance               = AD5940SPI;
-  SpiHandle.Init.BaudRatePrescaler = SPI_BAUDRATEPRESCALER_8; //SPI clock should be < AD5940_SystemClock
-  SpiHandle.Init.Direction         = SPI_DIRECTION_2LINES;
-  SpiHandle.Init.CLKPhase          = SPI_PHASE_1EDGE;
-  SpiHandle.Init.CLKPolarity       = SPI_POLARITY_LOW;
-  SpiHandle.Init.DataSize          = SPI_DATASIZE_8BIT;
-  SpiHandle.Init.FirstBit          = SPI_FIRSTBIT_MSB;
-  SpiHandle.Init.TIMode            = SPI_TIMODE_DISABLE;
-  SpiHandle.Init.CRCCalculation    = SPI_CRCCALCULATION_DISABLE;
-  SpiHandle.Init.CRCPolynomial     = 7;
-  SpiHandle.Init.NSS               = SPI_NSS_SOFT;
-  SpiHandle.Init.Mode = SPI_MODE_MASTER;
-  HAL_SPI_Init(&SpiHandle);
-  
-  /* Step 2: Configure external interrupot line */
-  AD5940_GP0INT_GPIO_CLK_ENABLE();
-  GPIO_InitStruct.Pin       = AD5940_GP0INT_PIN;
-  GPIO_InitStruct.Mode      = GPIO_MODE_IT_FALLING;
-  GPIO_InitStruct.Pull      = GPIO_PULLUP;
-  GPIO_InitStruct.Speed     = GPIO_SPEED_FREQ_VERY_HIGH;
-  GPIO_InitStruct.Alternate = 0;
-  HAL_GPIO_Init(AD5940_GP0INT_GPIO_PORT, &GPIO_InitStruct);
-  
-  /* Enable and set EXTI Line0 Interrupt to the lowest priority */
-  HAL_NVIC_EnableIRQ(AD5940_GP0INT_IRQn);
-//  HAL_NVIC_SetPriority(AD5940_GP0INT_IRQn, 0, 0);
-  return 0;
+    ucInterrupted = 1;
 }
 
-/* MCU related external line interrupt service routine */
-void EXTI15_10_IRQHandler()
+uint32_t AD5940_MCUResourceInit(void *pCfg)
 {
-  ucInterrupted = 1;
-  __HAL_GPIO_EXTI_CLEAR_IT(AD5940_GP0INT_PIN);
+    int err = 0;
+
+    if (!device_is_ready(spi_dev) || !gpio_is_ready_dt(&cs) ||
+        !gpio_is_ready_dt(&rst) || !gpio_is_ready_dt(&irq)) {
+            err = 1;
+        }
+
+    if (!err) {
+        err = gpio_pin_configure_dt(&irq, GPIO_INPUT);
+    }
+    if (!err) {
+        err = gpio_pin_interrupt_configure_dt(&irq, GPIO_INT_EDGE_TO_ACTIVE);
+    }
+
+    if (!err) {
+        gpio_init_callback(&gp0_cb, gp0_isr, BIT(irq.pin));
+        err = gpio_add_callback(irq.port, &gp0_cb);
+    }
+
+    return err;
 }

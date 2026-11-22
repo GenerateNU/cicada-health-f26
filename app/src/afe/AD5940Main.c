@@ -12,11 +12,10 @@ By using this software you agree to the terms of the associated
 Analog Devices Software License Agreement.
 *****************************************************************************/
 #include "ad5940.h"
-#include "AD5940.h"
 #include <stdio.h>
 #include "string.h"
 #include "math.h"
-#include "Amperometric.h"
+#include "amperometric.h"
 
 #define APPBUFF_SIZE 1000
 uint32_t AppBuff[APPBUFF_SIZE];
@@ -109,7 +108,7 @@ void AD5940AMPStructInit(void)
 	
 	
 	/* Configure measurement parameters */
-  pAMPCfg->AmpODR = 1;          	/* Time between samples in seconds */
+  pAMPCfg->AmpODR = 5;          	/* Time between samples in seconds */
   pAMPCfg->FifoThresh = 4;      		/* Number of measurements before alerting host microcontroller */
 	
   pAMPCfg->SensorBias = 0;   			/* Sensor bias voltage between reference and sense electrodes*/
@@ -127,6 +126,7 @@ void AD5940_Main(void)
   AD5940PlatformCfg();
   AD5940AMPStructInit(); /* Configure your parameters in this function */ 
   AppAMPInit(AppBuff, APPBUFF_SIZE);    /* Initialize AMP application. Provide a buffer, which is used to store sequencer commands */
+  
   AppAMPCtrl(AMPCTRL_START, 0);         /* Control AMP measurement to start. Second parameter has no meaning with this command. */
 
   while(1)
