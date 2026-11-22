@@ -14,61 +14,11 @@ static const struct gpio_dt_spec led = GPIO_DT_SPEC_GET(LED2, gpios);
 int main(void)
 {
     printk("booting \n");
-    printk("starting LED strip \n");
+    AD5940_MCUResourceInit(0);
+    printk("Hello AD5940-Build Time:%s\n",__TIME__);
+    AD5940_Main();
 
-    int ret = led_strip_init();
-    if (ret < 0){
-        printk("LED strip init failed: %d", ret);
-        return 0;
-    }
-
-    printk("init successful \n");
-    k_msleep(3000);
-
-    while (true){
-        ret = led_strip_power();
-        if (ret < 0){
-            printk("LED failed: %d", ret);
-        }
-
-        led_strip_clear();
-        k_msleep(3000);
-
-        ret = led_strip_clean();
-        if (ret < 0){
-            printk("LED failed: %d", ret);
-        }
-    }
-
-    // led_0.port is used because you need to check if the gpio controller itself is ready to be used, if you just do led_0.pin you will get a number like '9'
-    /*if (!device_is_ready(led.port))
-    {
-        return 0;
-    }
-
-    int state = 0;
-
-    int ret;
-    // configuration of led_0 pin
-    ret = gpio_pin_configure_dt(&led, GPIO_OUTPUT);
-
-    if (ret != 0)
-    {
-        return 0;
-    }
-
-    while (true)
-    {
-        state = !state;
-        ret = gpio_pin_set_dt(&led, state);
-        if (ret != 0)
-        {
-            return 0;
-        }
-        printk("LED is now in state: %d", state);
-
-        k_msleep(4000);
-    }*/
+    printk("finished afe program \n");
 
     return 0;
 }
