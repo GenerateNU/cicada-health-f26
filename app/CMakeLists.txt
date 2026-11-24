@@ -14,6 +14,7 @@ target_sources(app PRIVATE
     src/afe/AD5940Main.c
     src/afe/amperometric.c
     src/afe/nRF52832Port.c
+    src/pmic/pmic_rails.c
 )
 
 target_include_directories(app PRIVATE include)
