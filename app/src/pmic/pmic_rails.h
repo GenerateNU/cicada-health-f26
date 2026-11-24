@@ -16,6 +16,7 @@
  * @retval 0 Both rails are configured and LDO1 is enabled and settled.
  * @retval -errno Rail setup failed; the caller must NOT initialize the AD5941.
  */
+void pmic_rails_print_status(void);
 int pmic_rails_init(void);
 
 #endif /* CICADA_PMIC_RAILS_H_ */

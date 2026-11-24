@@ -33,24 +33,35 @@ static int check_rail(const struct device *dev, const char *name, int32_t expect
 
 	if (!device_is_ready(dev)) {
 		printk("%s: regulator device not ready (driver init failed: PMIC not "
-			"answering on I2C, or a register write was rejected)",
+			"answering on I2C, or a register write was rejected) \n",
 			name);
 		return -ENODEV;
 	}
 
 	ret = regulator_get_voltage(dev, &uv);
 	if (ret < 0) {
-		printk("%s: reading programmed voltage failed (%d)", name, ret);
+		printk("%s: reading programmed voltage failed (%d) \n", name, ret);
 		return ret;
 	}
 
 	if (uv != expected_uv) {
-		printk("%s: programmed voltage is %d uV, expected %d uV", name, uv, expected_uv);
+		printk("%s: programmed voltage is %d uV, expected %d uV \n", name, uv, expected_uv);
 		return -EIO;
 	}
 
-	printk("%s: programmed voltage %d uV (register readback)", name, uv);
+	printk("%s: programmed voltage %d uV (register readback) \n", name, uv);
 	return 0;
+}
+
+void pmic_rails_print_status(void)
+{
+	const struct device *const buck1 = DEVICE_DT_GET(BUCK1_NODE);
+	const struct device *const ldo1 = DEVICE_DT_GET(LDO1_NODE);
+
+	printk("--- PMIC status ---\n");
+	check_rail(buck1, "BUCK1", BUCK1_TARGET_UV);
+	check_rail(ldo1, "LDO1", LDO1_TARGET_UV);
+	printk("LDO1: %s\n", regulator_is_enabled(ldo1) ? "enabled" : "DISABLED");
 }
 
 int pmic_rails_init(void)
@@ -83,14 +94,13 @@ int pmic_rails_init(void)
 	 */
 	ret = regulator_enable(ldo1);
 	if (ret < 0) {
-		printk("LDO1: regulator_enable() failed (%d)", ret);
+		printk("LDO1: regulator_enable() failed (%d) \n", ret);
 		return ret;
 	}
 
 	/* 4. Let the rail settle before anyone touches the AD5941. */
-	k_msleep(CONFIG_CICADA_LDO1_SETTLE_MS);
-	printk("LDO1: enabled, waited %d ms to settle (output voltage unmeasured)",
-		CONFIG_CICADA_LDO1_SETTLE_MS);
+	k_msleep(10);
+	printk("LDO1: enabled, waited 10 ms to settle (output voltage unmeasured) \n");
 
 	/* LDO1 is intentionally never disabled afterwards, even while the
 	 * AD5941 hibernates.
