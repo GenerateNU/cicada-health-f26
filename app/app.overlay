@@ -4,6 +4,7 @@
 *
 */
 #include <zephyr/dt-bindings/led/led.h>
+#include <zephyr/dt-bindings/regulator/npm13xx.h>
 
 / {
     zephyr,user {
@@ -14,6 +15,14 @@
 };
 
 &pinctrl {
+    /* I2C */
+    i2c0_default: i2c0_default {
+        group1 {
+            psels = <NRF_PSEL(TWIM_SDA, 0, 11)>,
+                    <NRF_PSEL(TWIM_SCL, 0 ,12)>;
+        };
+    };
+
      /* SPI1 - AFE */
     spim1_default: spim1_default {
         group1 {
@@ -48,3 +57,36 @@
         spi-max-frequency = <8000000>;
     };
 };
+
+/* For PMIC - NPM1304*/
+&i2c0 {
+    status = "okay";
+    compatible = "nordic,nrf-twim";
+    pinctrl-0 = <&i2c0_default>;
+    pinctrl-1 = <&i2c0_sleep>;
+    pinctrl-names = "default", "sleep";
+
+    npm1304: pmic@6b {
+        compatible = "nordic,npm1304";
+        reg = <0x6b>;
+
+        regulators {
+            compatible = "nordic,npm1304-regulator";
+
+            npm1304_buck1: BUCK1 {
+                regulator-min-microvolt = <1800000>;
+                regulator-max-microvolt = <3000000>;
+                regulator-init-microvolt = <3000000>;
+                regulator-always-on;
+            };
+
+            npm1304_ldo1: LDO1 {
+                regulator-min-microvolt = <3000000>;
+                regulator-max-microvolt = <3000000>;
+                regulator-init-microvolt = <3000000>;
+                regulator-initial-mode = <NPM13XX_LDSW_MODE_LDO>;
+            };
+        };
+    };
+};
+
