@@ -1,74 +1,34 @@
-// #include <stdio.h>
+/* SPDX-License-Identifier: Apache-2.0 */
 #include <zephyr/kernel.h>
-// zephyr/device.h is included eventually through kernel.h
-#include <zephyr/drivers/gpio.h>
-#include "led_strip.h"
 
-// This is accessing the DeviceTree node through its label (can see the entire devicetree in generated zephyr.dts file in the build directory)
-#define LED2 DT_ALIAS(led0)
+#include "pmic_rails.h"
 
-// 'gpios' refers to the property name within the led0 node, which is itself inside the leds parent node in the devicetree
-// you can see this^^ in code if you search for the 'zephyr/boards/nordic/nrf54l15dk/nrf54l15dk_common.dtsi' file
-static const struct gpio_dt_spec led = GPIO_DT_SPEC_GET(LED2, gpios);
+/*
+ * Placeholder for the real AD5941 bring-up. This project has no AFE driver
+ * yet; replace the body with the actual init once it exists. It must only be
+ * reached after pmic_rails_init() succeeded.
+ */
+static int afe_startup(void)
+{
+	printk("AD5941 init: placeholder (no AFE driver in this project yet) \n");
+	return 0;
+}
 
 int main(void)
 {
-    printk("booting \n");
-    printk("starting LED strip \n");
+	int ret;
 
-    int ret = led_strip_init();
-    if (ret < 0){
-        printk("LED strip init failed: %d", ret);
-        return 0;
-    }
+	ret = pmic_rails_init();
+	if (ret < 0) {
+		printk("PMIC rail setup failed (%d): skipping AD5941 init, BUCK1 stays powered \n",
+			ret);
+		return 0;
+	}
 
-    printk("init successful \n");
-    k_msleep(3000);
+	ret = afe_startup();
+	if (ret < 0) {
+		printk("AD5941 init failed (%d); LDO1 left on \n", ret);
+	}
 
-    while (true){
-        ret = led_strip_power();
-        if (ret < 0){
-            printk("LED failed: %d", ret);
-        }
-
-        led_strip_clear();
-        k_msleep(3000);
-
-        ret = led_strip_clean();
-        if (ret < 0){
-            printk("LED failed: %d", ret);
-        }
-    }
-
-    // led_0.port is used because you need to check if the gpio controller itself is ready to be used, if you just do led_0.pin you will get a number like '9'
-    /*if (!device_is_ready(led.port))
-    {
-        return 0;
-    }
-
-    int state = 0;
-
-    int ret;
-    // configuration of led_0 pin
-    ret = gpio_pin_configure_dt(&led, GPIO_OUTPUT);
-
-    if (ret != 0)
-    {
-        return 0;
-    }
-
-    while (true)
-    {
-        state = !state;
-        ret = gpio_pin_set_dt(&led, state);
-        if (ret != 0)
-        {
-            return 0;
-        }
-        printk("LED is now in state: %d", state);
-
-        k_msleep(4000);
-    }*/
-
-    return 0;
+	return 0;
 }
