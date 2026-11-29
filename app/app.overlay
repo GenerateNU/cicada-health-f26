@@ -23,20 +23,28 @@
         };
     };
 
+    i2c0_sleep: i2c0_sleep {
+        group1 {
+            psels = <NRF_PSEL(TWIM_SDA, 0, 11)>,
+                    <NRF_PSEL(TWIM_SCL, 0 ,12)>;
+            low-power-enable;
+        };
+    };
+
      /* SPI1 - AFE */
     spim1_default: spim1_default {
         group1 {
-            psels = <NRF_PSEL(SPIM_MISO, 0, 2)>,
-                    <NRF_PSEL(SPIM_MOSI, 0, 3)>,
-                    <NRF_PSEL(SPIM_SCK, 0 , 4)>;
+            psels = <NRF_PSEL(SPIM_MISO, 0, 27)>,
+                    <NRF_PSEL(SPIM_MOSI, 0, 28)>,
+                    <NRF_PSEL(SPIM_SCK, 0 , 25)>;
         };
     };
 
     spim1_sleep: spim1_sleep {
         group1 {
-            psels = <NRF_PSEL(SPIM_MISO, 0, 2)>,
-                    <NRF_PSEL(SPIM_MOSI, 0, 3)>,
-                    <NRF_PSEL(SPIM_SCK, 0 , 4)>;
+            psels = <NRF_PSEL(SPIM_MISO, 0, 27)>,
+                    <NRF_PSEL(SPIM_MOSI, 0, 28)>,
+                    <NRF_PSEL(SPIM_SCK, 0 , 25)>;
             low-power-enable;
         };
     };

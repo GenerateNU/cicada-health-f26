@@ -19,14 +19,14 @@ Analog Devices Software License Agreement.
 
 #define APPBUFF_SIZE 1000
 uint32_t AppBuff[APPBUFF_SIZE];
-float LFOSCFreq;
+float LFOSCFreq = 0.0f;
 /* It's your choice here how to do with the data. Here is just an example to print them to UART */
 int32_t AMPShowResult(float *pData, uint32_t DataCount)
 {
   /* Print data*/
   for(int i=0;i<DataCount;i++)
   {
-    printf("index:%d, Current:%fuA\n", i, pData[i]);
+    printk("Current: %d nA\n", (int)(pData[i] * 1000));
   }
   return 0;
 }
@@ -39,10 +39,15 @@ static int32_t AD5940PlatformCfg(void)
 	SEQCfg_Type seq_cfg;
   AGPIOCfg_Type gpio_cfg;
 	LFOSCMeasure_Type LfoscMeasure;
-  /* Use hardware reset */
+
+  printk("Before reset - ADIID: 0x%04x\n", (unsigned)AD5940_GetADIID());
   AD5940_HWReset();
-  /* Platform configuration */
+  printk("After reset  - ADIID: 0x%04x\n", (unsigned)AD5940_GetADIID());
   AD5940_Initialize();
+
+  printk("ADIID: 0x%04x (expect 0x4144)\n", (unsigned)AD5940_GetADIID());
+  printk("CHIPID: 0x%04x (expect 0x5501 or 0x5502)\n", (unsigned)AD5940_GetChipID());
+  
   /* Step1. Configure clock */
   clk_cfg.HFOSCEn = bTRUE;
   clk_cfg.HFXTALEn = bFALSE;
@@ -88,8 +93,9 @@ static int32_t AD5940PlatformCfg(void)
   LfoscMeasure.CalDuration = 1000.0;  /* 1000ms used for calibration. */
   LfoscMeasure.CalSeqAddr = 0;
   LfoscMeasure.SystemClkFreq = 16000000.0f; /* 16MHz in this firmware. */
-  AD5940_LFOSCMeasure(&LfoscMeasure, &LFOSCFreq);
-  printf("Freq:%f\n", LFOSCFreq); 
+  AD5940Err err = AD5940_LFOSCMeasure(&LfoscMeasure, &LFOSCFreq);
+  printk("Error: %d \n", (int)err);
+  printk("Freq: %d\n", (int)(LFOSCFreq)); 
   return 0;
 }
 
@@ -108,11 +114,11 @@ void AD5940AMPStructInit(void)
 	
 	
 	/* Configure measurement parameters */
-  pAMPCfg->AmpODR = 5;          	/* Time between samples in seconds */
-  pAMPCfg->FifoThresh = 4;      		/* Number of measurements before alerting host microcontroller */
+  pAMPCfg->AmpODR = 1;          	/* Time between samples in seconds */
+  pAMPCfg->FifoThresh = 2;      		/* Number of measurements before alerting host microcontroller */
 	
   pAMPCfg->SensorBias = 0;   			/* Sensor bias voltage between reference and sense electrodes*/
-	pAMPCfg->LptiaRtiaSel = LPTIARTIA_1K;
+	pAMPCfg->LptiaRtiaSel = LPTIARTIA_100K;
 	pAMPCfg->LpTiaRl = LPTIARLOAD_10R;
 	pAMPCfg->Vzero = 1100;        		/* Vzero voltage. Voltage on Sense electrode. Unit is mV*/
 	

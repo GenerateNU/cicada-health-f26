@@ -1,7 +1,7 @@
 /**  
  *
  * nRF52832Port.c
- *nRF52832 board port file.
+ * nRF52832 board port file.
  * 
 **/
 #include "ad5940.h"
@@ -43,27 +43,30 @@ void AD5940_ReadWriteNBytes(unsigned char *pSendBuffer,unsigned char *pRecvBuff,
     const struct spi_buf_set tx = { .buffers = &tx_buf, .count = 1 };
     const struct spi_buf_set rx = { .buffers = &rx_buf, .count = 1 };
 
-    spi_transceive(spi_dev, &spi_cfg, &tx, &rx);
+    int rc = spi_transceive(spi_dev, &spi_cfg, &tx, &rx);
+    if (rc) {
+        printk("spi error: %d \n", rc);
+    }
 }
 
 void AD5940_CsClr(void)
 {
-    gpio_pin_set_dt(&cs, 0);
+    gpio_pin_set_dt(&cs, 1);
 }
 
 void AD5940_CsSet(void)
 {
-  gpio_pin_set_dt(&cs, 1);
-}
-
-void AD5940_RstSet(void)
-{
-    gpio_pin_set_dt(&rst, 1);
+  gpio_pin_set_dt(&cs, 0);
 }
 
 void AD5940_RstClr(void)
 {
   gpio_pin_set_dt(&rst, 0);
+}
+
+void AD5940_RstSet(void)
+{
+    gpio_pin_set_dt(&rst, 1);
 }
 
 void AD5940_Delay10us(uint32_t time)
@@ -96,6 +99,13 @@ uint32_t AD5940_MCUResourceInit(void *pCfg)
         !gpio_is_ready_dt(&rst) || !gpio_is_ready_dt(&irq)) {
             err = 1;
         }
+
+    if (!err) {
+        err = gpio_pin_configure_dt(&cs, GPIO_OUTPUT_INACTIVE);
+    }
+    if (!err) {
+        err = gpio_pin_configure_dt(&rst, GPIO_OUTPUT_INACTIVE);
+    }
 
     if (!err) {
         err = gpio_pin_configure_dt(&irq, GPIO_INPUT);
