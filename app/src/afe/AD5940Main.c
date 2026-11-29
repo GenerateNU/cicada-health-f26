@@ -16,18 +16,30 @@ Analog Devices Software License Agreement.
 #include "string.h"
 #include "math.h"
 #include "amperometric.h"
+#include "ble/storage.h"
 
 #define APPBUFF_SIZE 1000
+#define RECORD_DURATION_MS (5 * 60 * 1000)
+
 uint32_t AppBuff[APPBUFF_SIZE];
 float LFOSCFreq = 0.0f;
 /* It's your choice here how to do with the data. Here is just an example to print them to UART */
-int32_t AMPShowResult(float *pData, uint32_t DataCount)
+int32_t AMPRecordSample(float *pData, uint32_t DataCount)
 {
-  /* Print data*/
-  for(int i=0;i<DataCount;i++)
-  {
-    printk("Current: %d nA\n", (int)(pData[i] * 1000));
+  struct afe_record rec = {
+    .type = RECORD_AFE,
+  };
+
+  uint32_t time = k_uptime_get_32();
+
+  for (uint32_t i = 0; i < DataCount; i++) {
+    rec.timestamp_ms = time;
+    rec.current_na = (int)(pData[i] * 1000);
+
+    storage_write(&rec, sizeof(rec));
+    printk("t=%u ms  i=%d nA \n", time, (int)(pData[i] * 1000));
   }
+
   return 0;
 }
 
@@ -63,7 +75,7 @@ static int32_t AD5940PlatformCfg(void)
   fifo_cfg.FIFOMode = FIFOMODE_FIFO;
   fifo_cfg.FIFOSize = FIFOSIZE_4KB;                      /* 4kB for FIFO, The reset 2kB for sequencer */
   fifo_cfg.FIFOSrc = FIFOSRC_DFT;
-  fifo_cfg.FIFOThresh = 4;      
+  fifo_cfg.FIFOThresh = 1;      
   AD5940_FIFOCfg(&fifo_cfg);                             /* Disable to reset FIFO. */
 	fifo_cfg.FIFOEn = bTRUE;  
   AD5940_FIFOCfg(&fifo_cfg);                             /* Enable FIFO here */
@@ -114,7 +126,7 @@ void AD5940AMPStructInit(void)
 	
 	
 	/* Configure measurement parameters */
-  pAMPCfg->AmpODR = 1;          	/* Time between samples in seconds */
+  pAMPCfg->AmpODR = 30;          	/* Time between samples in seconds */
   pAMPCfg->FifoThresh = 2;      		/* Number of measurements before alerting host microcontroller */
 	
   pAMPCfg->SensorBias = 0;   			/* Sensor bias voltage between reference and sense electrodes*/
@@ -132,10 +144,11 @@ void AD5940_Main(void)
   AD5940PlatformCfg();
   AD5940AMPStructInit(); /* Configure your parameters in this function */ 
   AppAMPInit(AppBuff, APPBUFF_SIZE);    /* Initialize AMP application. Provide a buffer, which is used to store sequencer commands */
-  
   AppAMPCtrl(AMPCTRL_START, 0);         /* Control AMP measurement to start. Second parameter has no meaning with this command. */
 
-  while(1)
+  int64_t end_time = k_uptime_get() + RECORD_DURATION_MS;
+
+  while(k_uptime_get() < end_time)
   {
     /* Check if interrupt flag which will be set when interrupt occurred. */
     if(AD5940_GetMCUIntFlag())
@@ -143,7 +156,9 @@ void AD5940_Main(void)
       AD5940_ClrMCUIntFlag(); /* Clear this flag */
       temp = APPBUFF_SIZE;
       AppAMPISR(AppBuff, &temp); /* Deal with it and provide a buffer to store data we got */
-      AMPShowResult((float*)AppBuff, temp); /* Show the results to UART */
+      AMPRecordSample((float*)AppBuff, temp); /* Show the results to UART */
     }
+    k_msleep(10);
   }
+  AppAMPCtrl(AMPCTRL_SHUTDOWN, 0);
 }
