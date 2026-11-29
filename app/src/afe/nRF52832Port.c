@@ -85,6 +85,11 @@ uint32_t AD5940_ClrMCUIntFlag(void)
 	return 1;
 }
 
+void AD5940_MCUIntDisable(void)
+{
+    gpio_pin_interrupt_configure_dt(&irq, GPIO_INT_DISABLE);
+}
+
 /* MCU related external line interrupt service routine */
 static void gp0_isr(const struct device *dev, struct gpio_callback *cb, uint32_t pins)
 {

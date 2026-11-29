@@ -19,7 +19,7 @@ Analog Devices Software License Agreement.
 #include "ble/storage.h"
 
 #define APPBUFF_SIZE 1000
-#define RECORD_DURATION_MS (5 * 60 * 1000)
+#define RECORD_DURATION_MS (1 * 60 * 1000)
 
 uint32_t AppBuff[APPBUFF_SIZE];
 float LFOSCFreq = 0.0f;
@@ -126,7 +126,7 @@ void AD5940AMPStructInit(void)
 	
 	
 	/* Configure measurement parameters */
-  pAMPCfg->AmpODR = 30;          	/* Time between samples in seconds */
+  pAMPCfg->AmpODR = 5;          	/* Time between samples in seconds */
   pAMPCfg->FifoThresh = 2;      		/* Number of measurements before alerting host microcontroller */
 	
   pAMPCfg->SensorBias = 0;   			/* Sensor bias voltage between reference and sense electrodes*/
@@ -161,4 +161,5 @@ void AD5940_Main(void)
     k_msleep(10);
   }
   AppAMPCtrl(AMPCTRL_SHUTDOWN, 0);
+  AD5940_MCUIntDisable();
 }

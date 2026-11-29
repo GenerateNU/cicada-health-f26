@@ -31,6 +31,7 @@ int main(void)
     if (ret < 0){
         printk("Flash init failed: %d \n", ret);
     }
+    storage_read();
 
     printk("configure afe \n");
     ret = AD5940_MCUResourceInit(0);
@@ -55,9 +56,9 @@ int main(void)
         printk("waiting for command \n");
 
         if (cmd == 0x01) {
-            printk("send data \n");
-            send_storage_data();
-            printk("sent data \n");
+            storage_read();
+            ret = send_storage_data();
+            printk(ret == 0 ? "sent data\n" : "send failed: %d\n", ret);
         } else if (cmd == 0x02) {
             printk("clear \n");
             storage_clear();
