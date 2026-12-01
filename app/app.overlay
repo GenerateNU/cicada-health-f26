@@ -18,6 +18,15 @@
 
 };
 
+/*
+ * This board has no DC/DC inductor between DCC and DEC4, so the nRF52832 must
+ * run from its internal LDO. The nrf52dk default (DCDC) makes the chip hang in
+ * low-power sleep unless a debugger is attached.
+ */
+&reg {
+    regulator-initial-mode = <NRF5X_REG_MODE_LDO>; /* NRF5X_REG_MODE_LDO */
+};
+
 /* For PMIC - NPM1304*/
 &i2c0 {
     status = "okay";
