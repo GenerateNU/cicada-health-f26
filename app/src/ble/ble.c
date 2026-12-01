@@ -13,7 +13,7 @@
 #define BT_UUID_PMIC_CHAR_VAL BT_UUID_128_ENCODE(0x637a4ded, 0x0584, 0x4456, 0x9735, 0xee98f4564d57)
 #define BT_UUID_PMIC_CHAR     BT_UUID_DECLARE_128(BT_UUID_PMIC_CHAR_VAL)
 
-/* CTRL UUID: 6c50dfe2-646c-4117-b977-b3855939271b*/
+/* CTRL UUID: 6c50dfe2-4117-b977-b3855939271b*/
 #define BT_UUID_PMIC_CTRL_VAL BT_UUID_128_ENCODE(0x6c50dfe2, 0x646c, 0x4117, 0xb977, 0xb3855939271b)
 #define BT_UUID_PMIC_CTRL     BT_UUID_DECLARE_128(BT_UUID_PMIC_CTRL_VAL)
 
@@ -21,6 +21,9 @@
 
 static bool notify_enabled;
 static struct bt_conn *curr_conn;
+static void adv_stop_fn(struct k_work *work);
+K_WORK_DELAYABLE_DEFINE(adv_stop_work, adv_stop_fn);
+
 
 struct pack_ctx {
     uint8_t pkt[244];
@@ -78,6 +81,14 @@ static void adv_restart(struct k_work *work)
     } else {
         printk("Advertising restarted \n");
     }
+
+	k_work_reschedule(&adv_stop_work, K_SECONDS(30));
+}
+
+static void adv_stop_fn(struct k_work *work)
+{
+	bt_le_adv_stop();
+	printk("No reconnect within 30 s, advertising stopped\n");
 }
 
 static K_WORK_DEFINE(adv_work, adv_restart);
