@@ -14,6 +14,10 @@
     };
 };
 
+&reg {
+    regulator-initial-mode = <NRF5X_REG_MODE_LDO>;
+};
+
 &pinctrl {
     /* I2C */
     i2c0_default: i2c0_default {
