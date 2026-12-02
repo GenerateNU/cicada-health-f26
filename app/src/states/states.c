@@ -29,7 +29,7 @@ const char *get_state_name(system_state_t state)
 
 void sm_transition(system_state_t new_state)
 {
-    if (new_state == g_sm.curent) return;
+    if (new_state == g_sm.current) return;
 
     printk("State: %s -> %s \n", get_state_name(g_sm.current), get_state_name(new_state));
 
@@ -49,7 +49,7 @@ void sm_transition(system_state_t new_state)
         case STATE_PAIRING:     pairing_entry();    break;
         case STATE_CONNECTED:   connected_entry();  break;
         case STATE_DONE:        done_entry();       break;
-        case STATE_ERRORL       error_entry();      break;
+        case STATE_ERROR:       error_entry();      break;
         default: break;
     }
 }
@@ -57,7 +57,7 @@ void sm_transition(system_state_t new_state)
 void sm_init(void)
 {
     g_sm.current    = STATE_IDLE;
-    g_sm.current    = STATE_DONE;
+    g_sm.previous    = STATE_IDLE;
     g_sm.error_code = ERROR_NONE;
 
     printk("State machine intialized. Current state: %s \n", get_state_name(g_sm.current));

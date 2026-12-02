@@ -1,7 +1,18 @@
-#ifdef STATES_H
+#ifndef STATES_H
 #define STATES_H
 
 #include <zephyr/kernel.h>
+
+typedef enum {
+    STATE_IDLE = 0,
+    STATE_CHARGING,
+    STATE_PREP,
+    STATE_COLLECT,
+    STATE_PAIRING,
+    STATE_CONNECTED,
+    STATE_DONE,
+    STATE_ERROR,
+} system_state_t;
 
 typedef enum {
     ERROR_NONE = 0,

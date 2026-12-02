@@ -13,62 +13,31 @@ static const struct gpio_dt_spec led = GPIO_DT_SPEC_GET(LED2, gpios);
 
 int main(void)
 {
-    printk("booting \n");
-    printk("starting LED strip \n");
+    printk("--------- BOOTING CICADA ---------\n");
 
-    int ret = led_strip_init();
-    if (ret < 0){
-        printk("LED strip init failed: %d", ret);
-        return 0;
-    }
+    printk("creating state thread \n");
+    k_tid_t state_tid = k_thread_create(
+        &state_thread_data, state_stack,
+        K_THREAD_STACK_SIZEOF(state_stack),
+        state_thread, NULL, NULL, NULL,
+        STATE_PRIORITY, 0, K_NO_WAIT);
+    k_thread_name_set(state_tid, "state");
 
-    printk("init successful \n");
-    k_msleep(3000);
+    printk("creating afe thread \n");
+    k_tid_t afe_tid = k_thread_create(
+        &afe_thread_data, afe_stack,
+        K_THREAD_STACK_SIZEOF(afe_stack),
+        afe_thread, NULL, NULL, NULL,
+        AFE_PRIORITY, 0, K_NO_WAIT);
+    k_thread_name_set(afe_tid, "afe");
 
-    while (true){
-        ret = led_strip_power();
-        if (ret < 0){
-            printk("LED failed: %d", ret);
-        }
-
-        led_strip_clear();
-        k_msleep(3000);
-
-        ret = led_strip_clean();
-        if (ret < 0){
-            printk("LED failed: %d", ret);
-        }
-    }
-
-    // led_0.port is used because you need to check if the gpio controller itself is ready to be used, if you just do led_0.pin you will get a number like '9'
-    /*if (!device_is_ready(led.port))
-    {
-        return 0;
-    }
-
-    int state = 0;
-
-    int ret;
-    // configuration of led_0 pin
-    ret = gpio_pin_configure_dt(&led, GPIO_OUTPUT);
-
-    if (ret != 0)
-    {
-        return 0;
-    }
-
-    while (true)
-    {
-        state = !state;
-        ret = gpio_pin_set_dt(&led, state);
-        if (ret != 0)
-        {
-            return 0;
-        }
-        printk("LED is now in state: %d", state);
-
-        k_msleep(4000);
-    }*/
+    printk("creating data transfer thread \n");
+    k_tid_t data_tid = k_thread_create(
+        &data_thread_data, data_stack,
+        K_THREAD_STACK_SIZEOF(data_stack),
+        data_thread, NULL, NULL, NULL,
+        DATA_PRIORITY, 0, K_NO_WAIT);
+    k_thread_name_set(data_tid, "data");
 
     return 0;
 }
