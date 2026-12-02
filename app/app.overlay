@@ -56,5 +56,16 @@
                 regulator-initial-mode = <NPM13XX_LDSW_MODE_LDO>;
             };
         };
+
+        npm1304_charger : charger {
+            compatible = "nordic,npm1304-charger";
+                term-microvolt = <4150000>;        /* 4.15 V cutoff */
+                current-microamp = <8000>;         /* 8 mA charge current */
+                vbus-limit-microamp = <500000>;
+                thermistor-ohms = <10000>;
+                thermistor-beta = <3380>;
+                charging-enable;
+        };
+
     };
 };
