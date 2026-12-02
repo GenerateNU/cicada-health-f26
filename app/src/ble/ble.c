@@ -36,17 +36,15 @@ static const struct bt_data test_data[] = {
     BT_DATA(BT_DATA_NAME_COMPLETE, CONFIG_BT_DEVICE_NAME, sizeof(CONFIG_BT_DEVICE_NAME) - 1),
 };
 
-static ssize_t read_pmic(struct bt_conn *conn, const struct bt_gatt_attr *attr,
-                         void *buf, uint16_t len, uint16_t offset)
-{
-    return bt_gatt_attr_read(conn, attr, buf, len, offset, &test_data, sizeof(test_data));
-}
-
 K_MSGQ_DEFINE(cmd_q, sizeof(uint8_t), 4, 1);
 
 static ssize_t ctrl_write(struct bt_conn *conn, const struct bt_gatt_attr *attr,
                           const void *buf, uint16_t len, uint16_t offset, uint8_t flags)
 {
+    /* check if one byte */
+    if (offset != 0 || len != 1) {
+        return BT_GATT_ERR(BT_ATT_ERR_INVALID_ATTRIBUTE_LEN);
+    }
     k_msgq_put(&cmd_q, buf, K_NO_WAIT);
     return len;
 }
@@ -76,17 +74,21 @@ BT_GATT_SERVICE_DEFINE(
 static void adv_restart(struct k_work *work)
 {
     int err = bt_le_adv_start(BT_LE_ADV_CONN_FAST_1, test_data, ARRAY_SIZE(test_data), NULL, 0);
-    if (err) {
+    if (err && err != -EALREADY) {
         printk("Advertising failed to restart (err %d) \n", err);
-    } else {
-        printk("Advertising restarted \n");
+        return;
     }
 
+    printk("Advertising restarted \n");
 	k_work_reschedule(&adv_stop_work, K_SECONDS(30));
 }
 
 static void adv_stop_fn(struct k_work *work)
 {
+    /* if connected, then ignore */
+    if (curr_conn) {
+        return;
+    }
 	bt_le_adv_stop();
 	printk("No reconnect within 30 s, advertising stopped\n");
 }
@@ -98,6 +100,7 @@ static void connected(struct bt_conn *conn, uint8_t err)
     if (err) {
         printk("Connection failed (err %u)\n", err);
     } else {
+        k_work_cancel_delayable(&adv_stop_work);
         curr_conn = bt_conn_ref(conn);
         printk("Connected\n");
     }
@@ -112,7 +115,7 @@ static void disconnected(struct bt_conn *conn, uint8_t reason)
     }
 }
 
-static void recycled(struct bt_conn *conn)
+static void recycled(void)
 {
     printk("Recycled\n");
     k_work_submit(&adv_work);
@@ -147,7 +150,7 @@ int ble_init(void)
         return 0;
     }
 
-    return 0;
+    return err;
 }
 
 int send_storage_data(void) {
@@ -158,6 +161,10 @@ int send_storage_data(void) {
     int count = 0;
 
     uint16_t max_len = bt_gatt_get_mtu(curr_conn) - 3;
+
+    if (!curr_conn || !notify_enabled) {
+        return -ENOTCONN;
+    }
 
     while (err == 0 && storage_read_next(&loc, buf, sizeof(buf), &len) == 0){
         struct afe_record r;
