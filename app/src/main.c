@@ -1,15 +1,26 @@
 // #include <stdio.h>
 #include <zephyr/kernel.h>
-// zephyr/device.h is included eventually through kernel.h
-#include <zephyr/drivers/gpio.h>
-#include "led_strip.h"
 
-// This is accessing the DeviceTree node through its label (can see the entire devicetree in generated zephyr.dts file in the build directory)
-#define LED2 DT_ALIAS(led0)
 
-// 'gpios' refers to the property name within the led0 node, which is itself inside the leds parent node in the devicetree
-// you can see this^^ in code if you search for the 'zephyr/boards/nordic/nrf54l15dk/nrf54l15dk_common.dtsi' file
-static const struct gpio_dt_spec led = GPIO_DT_SPEC_GET(LED2, gpios);
+#define STATE_STACK_SIZE    8192
+#define STATE_PRIORITY      7
+#define AFE_STACK_SIZE  20480
+#define AFE_PRIORITY    6
+#define DATA_STACK_SIZE    4096
+#define DATA_PRIORITY      7
+#define UART_STACK_SIZE  2048 
+#define UART_PRIORITY    6
+
+/******** Thread Config *******/
+K_THREAD_STACK_DEFINE(state_stack,   STATE_STACK_SIZE);
+K_THREAD_STACK_DEFINE(afe_stack, AFE_STACK_SIZE);
+K_THREAD_STACK_DEFINE(data_stack,   DATA_STACK_SIZE);
+K_THREAD_STACK_DEFINE(uart_stack, UART_STACK_SIZE);
+
+static struct k_thread state_thread_data;
+static struct k_thread afe_thread_data;
+static struct k_thread data_thread_data;
+static struct k_thread uart_thread_data;
 
 int main(void)
 {
@@ -31,13 +42,21 @@ int main(void)
         AFE_PRIORITY, 0, K_NO_WAIT);
     k_thread_name_set(afe_tid, "afe");
 
-    printk("creating data transfer thread \n");
+    printk("creating ble data transfer thread \n");
     k_tid_t data_tid = k_thread_create(
         &data_thread_data, data_stack,
         K_THREAD_STACK_SIZEOF(data_stack),
         data_thread, NULL, NULL, NULL,
         DATA_PRIORITY, 0, K_NO_WAIT);
     k_thread_name_set(data_tid, "data");
+
+    printk("creating uart transfer thread \n");
+    k_tid_t uart_tid = k_thread_create(
+        &uart_thread_data, uart_stack,
+        K_THREAD_STACK_SIZEOF(uart_stack),
+        uart_thread, NULL, NULL, NULL,
+        UART_PRIORITY, 0, K_NO_WAIT);
+    k_thread_name_set(uart_tid, "uart");
 
     return 0;
 }
