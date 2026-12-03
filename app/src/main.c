@@ -38,7 +38,6 @@ static void i2c_scan(void)
 
 int main(void)
 {
-	int ret;
 
     printk("A: before scan\n");
     i2c_scan();
