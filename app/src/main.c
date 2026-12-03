@@ -2,6 +2,7 @@
 #include <zephyr/kernel.h>
 // zephyr/device.h is included eventually through kernel.h
 #include <zephyr/drivers/gpio.h>
+#include <zephyr/task_wdt/task_wdt.h>
 #include "ble/ble.h"
 #include "ble/storage.h"
 #include "afe/ad5940.h"
@@ -32,6 +33,14 @@ int main(void)
         printk("Flash init failed: %d \n", ret);
     }
     storage_read();
+
+    const struct device *hw_wdt = DEVICE_DT_GET_OR_NULL(DT_NODELABEL(wdt0));
+
+    printk("configure afe watchdog \n");
+    ret = task_wdt_init(hw_wdt);
+    if (ret != 0) {
+        printk("task_wdt_init failed: %d \n", ret);
+    }
 
     printk("configure afe \n");
     ret = AD5940_MCUResourceInit(0);

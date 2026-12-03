@@ -4927,6 +4927,10 @@ void      AD5940_ReadWriteNBytes(unsigned char *pSendBuffer,unsigned char *pRecv
 uint32_t  AD5940_GetMCUIntFlag(void);
 uint32_t  AD5940_ClrMCUIntFlag(void);
 uint32_t  AD5940_MCUResourceInit(void *pCfg);
+int       AD5940_WaitMCUInt(int32_t timeout_ms);  /* 0 on GP0 interrupt, <0 on timeout */
+void      AD5940_ResetMCUInt(void);
+void      AD5940_MCUIntDisable(void);
+void      AD5940_Main(void);
 /**
  * @} Library_Interface
 */

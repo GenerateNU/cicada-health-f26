@@ -17,12 +17,26 @@ Analog Devices Software License Agreement.
 #include "math.h"
 #include "amperometric.h"
 #include "ble/storage.h"
+#include <zephyr/kernel.h>
+#include <zephyr/task_wdt/task_wdt.h>
 
-#define APPBUFF_SIZE 1000
-#define RECORD_DURATION_MS (1 * 60 * 1000)
+#define APPBUFF_SIZE        1000
+#define RECORD_DURATION_MS  (3 * 60 * 1000)
+
+/* AFE sampling: the AD5940 wakeup timer controls the rate, not the MCU.
+ * WUPT counter is 20 bits -> max ~32.7 s at the 32 kHz LFOSC, so keep AMP_ODR_S <= 32. */
+#define AMP_ODR_S           30
+#define AMP_FIFO_THRESH     1     /* interrupt the MCU after every sample */
+
+/* Expected time between AFE interrupts, and watchdog timeout (two missed batches + margin). */
+#define AFE_DATA_INTERVAL_MS (AMP_ODR_S * AMP_FIFO_THRESH * 1000)
+#define AFE_WDT_TIMEOUT_MS   (2 * AFE_DATA_INTERVAL_MS + 5000)
+
+BUILD_ASSERT(AMP_ODR_S >= 1 && AMP_ODR_S <= 32, "AMP_ODR_S exceeds AD5940 wakeup timer range");
 
 uint32_t AppBuff[APPBUFF_SIZE];
 float LFOSCFreq = 0.0f;
+
 /* It's your choice here how to do with the data. Here is just an example to print them to UART */
 int32_t AMPRecordSample(float *pData, uint32_t DataCount)
 {
@@ -126,8 +140,8 @@ void AD5940AMPStructInit(void)
 	
 	
 	/* Configure measurement parameters */
-  pAMPCfg->AmpODR = 5;          	/* Time between samples in seconds */
-  pAMPCfg->FifoThresh = 2;      		/* Number of measurements before alerting host microcontroller */
+  pAMPCfg->AmpODR = AMP_ODR_S;          /* Time between samples in seconds */
+  pAMPCfg->FifoThresh = AMP_FIFO_THRESH; /* Number of measurements before alerting host microcontroller */
 	
   pAMPCfg->SensorBias = 0;   			/* Sensor bias voltage between reference and sense electrodes*/
 	pAMPCfg->LptiaRtiaSel = LPTIARTIA_100K;
@@ -140,26 +154,47 @@ void AD5940AMPStructInit(void)
 void AD5940_Main(void)
 {
   uint32_t temp;
-  
+
   AD5940PlatformCfg();
-  AD5940AMPStructInit(); /* Configure your parameters in this function */ 
+  AD5940AMPStructInit(); /* Configure your parameters in this function */
   AppAMPInit(AppBuff, APPBUFF_SIZE);    /* Initialize AMP application. Provide a buffer, which is used to store sequencer commands */
+
+  /* Drop any interrupt left over from platform config / LFOSC calibration */
+  AD5940_ResetMCUInt();
+
+  /* Watchdog channel: fed only when the AFE delivers data, so a hung AFE or SPI resets the MCU. */
+  int wdt_ch = task_wdt_add(AFE_WDT_TIMEOUT_MS, NULL, NULL);
+  if (wdt_ch < 0) {
+    printk("task_wdt_add failed: %d\n", wdt_ch);
+  }
+
   AppAMPCtrl(AMPCTRL_START, 0);         /* Control AMP measurement to start. Second parameter has no meaning with this command. */
 
   int64_t end_time = k_uptime_get() + RECORD_DURATION_MS;
+  int64_t remaining;
 
-  while(k_uptime_get() < end_time)
+  while ((remaining = end_time - k_uptime_get()) > 0)
   {
-    /* Check if interrupt flag which will be set when interrupt occurred. */
-    if(AD5940_GetMCUIntFlag())
-    {
-      AD5940_ClrMCUIntFlag(); /* Clear this flag */
-      temp = APPBUFF_SIZE;
-      AppAMPISR(AppBuff, &temp); /* Deal with it and provide a buffer to store data we got */
-      AMPRecordSample((float*)AppBuff, temp); /* Show the results to UART */
+    /* Sleep until the AFE interrupts (GP0) or recording time runs out. */
+    if (AD5940_WaitMCUInt((int32_t)remaining) != 0) {
+      continue;
     }
-    k_msleep(10);
+
+    AD5940_ClrMCUIntFlag();
+    temp = APPBUFF_SIZE;
+    AppAMPISR(AppBuff, &temp); /* Deal with it and provide a buffer to store data we got */
+    AMPRecordSample((float*)AppBuff, temp);
+
+    if (wdt_ch >= 0) {
+      task_wdt_feed(wdt_ch);
+    }
   }
+
   AppAMPCtrl(AMPCTRL_SHUTDOWN, 0);
   AD5940_MCUIntDisable();
+
+  /* Recording done: stop supervising, otherwise we'd reset while waiting on BLE. */
+  if (wdt_ch >= 0) {
+    task_wdt_delete(wdt_ch);
+  }
 }

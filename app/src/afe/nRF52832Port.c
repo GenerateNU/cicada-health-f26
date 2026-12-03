@@ -24,6 +24,7 @@ static const struct spi_config spi_cfg = {
 
 volatile static uint8_t ucInterrupted = 0;
 static struct gpio_callback gp0_cb;
+static K_SEM_DEFINE(afe_int_sem, 0, 1);
 
 /**
 	@brief Using SPI to transmit N bytes and return the received bytes. This function targets to 
@@ -94,6 +95,19 @@ void AD5940_MCUIntDisable(void)
 static void gp0_isr(const struct device *dev, struct gpio_callback *cb, uint32_t pins)
 {
     ucInterrupted = 1;
+    k_sem_give(&afe_int_sem);
+}
+
+/* Block until the AFE raises GP0 or the timeout expires. Returns 0 on interrupt, -EAGAIN on timeout. */
+int AD5940_WaitMCUInt(int32_t timeout_ms)
+{
+    return k_sem_take(&afe_int_sem, K_MSEC(timeout_ms));
+}
+
+void AD5940_ResetMCUInt(void)
+{
+    ucInterrupted = 0;
+    k_sem_reset(&afe_int_sem);
 }
 
 uint32_t AD5940_MCUResourceInit(void *pCfg)
