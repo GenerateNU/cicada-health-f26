@@ -53,10 +53,6 @@ static bool vbus_present(void)
 
 /**
  * Update the docked flag and notify the app if it changed.
- *
- * Swaps the new value into `docked` atomically and calls the registered
- * dock_cb only when the state actually changes, so repeated events with the
- * same state don't fire the callback twice.
  */
 static void set_docked(bool now_docked)
 {
@@ -69,10 +65,6 @@ static void set_docked(bool now_docked)
 
 /**
  * Delayed work that confirms an undock after the debounce window.
- *
- * Runs UNDOCK_DEBOUNCE_MS after a VBUS-removed event. If VBUS is still gone,
- * the device is marked undocked. If it came back, nothing happens; this
- * filters out brief contact bounces while the device sits in the case.
  */
 static void undock_work_handler(struct k_work *work)
 {
@@ -87,12 +79,6 @@ static void undock_work_handler(struct k_work *work)
 
 /**
  * PMIC event callback for VBUS detected / removed.
- *
- * - VBUS detected: cancel any pending undock check and mark docked right away.
- * - VBUS removed: don't mark undocked yet; (re)start the debounce timer so
- *   undock_work_handler() decides after UNDOCK_DEBOUNCE_MS.
- *
- * Docking is reported immediately and undocking is debounced.
  */
 static void vbus_event_handler(const struct device *dev, struct gpio_callback *cb,
 			       uint32_t events)
@@ -114,16 +100,6 @@ static void vbus_event_handler(const struct device *dev, struct gpio_callback *c
 
 /**
  * Start dock detection.
- *
- * Saves the app callback, sets up the undock debounce work, and registers
- * for the PMIC's VBUS detected/removed events. It then reads the current VBUS
- * state so the docked flag is right from boot, and calls cb once with that
- * starting state (if cb is not NULL).
- *
- * cb is called from the PMIC event handler and the system work queue, so
- * keep it short and non-blocking.
- *
- * Returns 0 on success, or -ENODEV if the PMIC device is not ready.
  */
 int pmic_dock_detect_init(pmic_dock_cb_t cb)
 {
@@ -153,9 +129,6 @@ int pmic_dock_detect_init(pmic_dock_cb_t cb)
 
 /**
  * Return whether the device is currently docked (in the case).
- *
- * Reads the debounced flag; it does not query the PMIC. Safe to call
- * from any thread.
  */
 bool pmic_is_docked(void)
 {
