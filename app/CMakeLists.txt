@@ -10,7 +10,7 @@ project(firepod)
 # app is a predesignated target that zephyr uses
 target_sources(app PRIVATE 
     src/main.c
-    src/led_strip.c
+    src/uart/uart.c
 )
 
 target_include_directories(app PRIVATE include)

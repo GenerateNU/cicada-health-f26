@@ -18,34 +18,26 @@
 };
 
 &pinctrl {
-     /* SPI2 — WS2812B LED strip data line */
-    spim2_default: spim2_default {
-        group1 {
-            psels = <NRF_PSEL(SPIM_SCK, 0, 4)>,
-                    <NRF_PSEL(SPIM_MOSI, 0 ,8)>;
-        };
-    };
+     /* UART */
+     uart0_default: uart0_default {
+         group1 {
+             psels = <NRF_PSEL(UART_TX, 0, 6)>;
+         };
+     };
+
+     uart0_sleep: uart0_sleep {
+         group1 {
+             psels = <NRF_PSEL(UART_TX, 0, 6)>;
+             low-power-enable;
+         };
+     };
 };
 
-/*------------- For LED Strip -------------------- */
-&spi2 {
-    compatible = "nordic,nrf-spim";
+&uart0 {
     status = "okay";
-    pinctrl-0 = <&spim2_default>;
-    /delete-property/ pinctrl-1;
-    pinctrl-names = "default";
-
-    led_strip: ws2812@0 {
-        compatible = "worldsemi,ws2812-spi";
-        reg = <0>;
-        spi-max-frequency = <4000000>;
-        chain-length = <4>;
-        color-mapping = <2  /*GREEN*/
-                        1   /*RED */
-                        3>;   /*BLUE */
-        spi-one-frame = <0x70>;
-        spi-zero-frame = <0x40>;
-        bits-per-symbol = <8>;
-        reset-delay = <280>;
-    };
+    current-speed = <115200>;
+    disable-rx;
+    pinctrl-0 = <&uart0_default>;
+    pinctrl-1 = <&uart0_sleep>;
+    pinctrl-names = "default", "sleep";
 };
