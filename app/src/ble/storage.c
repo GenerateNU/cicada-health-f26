@@ -4,7 +4,6 @@
 #include <zephyr/storage/flash_map.h>
 #include <zephyr/fs/fcb.h>
 #include <ble/storage.h>
-#include <zephyr/random/random.h>
 
 
 #define STORAGE_ID FIXED_PARTITION_ID(storage_partition)
@@ -12,7 +11,7 @@
 
 static struct flash_sector storage_sectors[MAX_SECTORS];
 struct fcb_entry loc;
-static struct pmic_record rec;
+static struct afe_record rec;
 
 struct fcb storage_fcb = {
 	.f_magic = 0xC1CADA11,
@@ -79,10 +78,12 @@ static int read_cb(struct fcb_entry_ctx *ctx, void *arg){
 }
 
 static int print_cb(struct fcb_entry_ctx *ctx, void *arg){
+	struct afe_record rec;
+
     if (ctx->loc.fe_data_len == sizeof(rec)) {
         flash_area_read(ctx->fap, FCB_ENTRY_FA_DATA_OFF(ctx->loc), &rec, sizeof(rec));
-        printk("t=%u ms  vbat=%u mV  ibat=%d mA \n",
-               rec.timestamp_ms, rec.vbat_mv, rec.ibat_ma);
+        printk("t=%u ms  i=%d nA \n",
+               rec.timestamp_ms, rec.current_na);
     }
     return 0;
 }
@@ -112,26 +113,3 @@ int storage_read_next(struct fcb_entry *loc, uint8_t *buf, uint16_t buf_size, ui
 
 	return rc;
 }
-
-static void fake_pmic_data(struct pmic_record *rec){
-    static uint16_t vbat = 4200;     // start at a full Li-ion cell
-
-    if (vbat > 3300) {
-        vbat -= 1;                   // drop 1 mV per sample
-    }
-
-    rec->timestamp_ms = k_uptime_get_32();
-    rec->vbat_mv  = vbat + (sys_rand32_get() % 5);          // +0..4 mV noise
-    rec->ibat_ma  = -5 - (int16_t)(sys_rand32_get() % 3);   // about -5 to -7 mA
-}
-
-int storage_log_data(void){
-	fake_pmic_data(&rec);
-	return storage_write(&rec, sizeof(rec));
-}
-
-
-
-
-
-

@@ -10,13 +10,18 @@ project(firepod)
 # app is a predesignated target that zephyr uses
 target_sources(app PRIVATE 
     src/main.c
-    src/led_strip.c
     src/ble/ble.c
     src/ble/storage.c
+    src/afe/ad5940.c
+    src/afe/AD5940Main.c
+    src/afe/amperometric.c
+    src/afe/nRF52832Port.c
+    src/pmic/pmic_rails.c
 )
 
 target_include_directories(app PRIVATE include)
 target_include_directories(app PRIVATE src)
+target_compile_definitions(app PRIVATE CHIPSEL_594X)
 
 #[[
 Example from my capstone project:
