@@ -1,0 +1,220 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+#include <errno.h>
+
+#include <zephyr/device.h>
+#include <zephyr/devicetree.h>
+#include <zephyr/drivers/sensor.h>
+#include <zephyr/drivers/sensor/npm13xx_charger.h>
+#include <zephyr/kernel.h>
+
+#include "chargeStatus.h"
+
+/** 
+ * BATTERY/CHARGE STATUS
+ **/
+
+#define CHARGER_NODE DT_NODELABEL(npm1304_charger)
+BUILD_ASSERT(DT_NODE_HAS_STATUS_OKAY(CHARGER_NODE), "npm1304_charger missing/disabled in devicetree");
+
+#define CHG_STATUS_BATTERY_DETECTED BIT(0)
+#define CHG_STATUS_COMPLETE		 	BIT(1)
+#define CHG_STATUS_LESS			 	BIT(2)
+#define CHG_STATUS_CC				BIT(3)
+#define CHG_STATUS_CV				BIT(4)
+
+#define BATT_LEVEL_HYST_PCT 2.0f
+#define BATT_V_FILTER_ALPHA 0.2f
+
+/*
+ * Battery internal resistance, used to estimate the resting voltage from the
+ * loaded voltage (v_rest = v + i * R).
+ * PLACEHOLDER: measure on your cell (delta V / delta I between two loads).
+ */
+#define BATT_R_INTERNAL_OHM 0.15f
+
+/*
+ * Resting battery voltage -> state of charge, highest voltage first.
+ * Generic Li-ion/Li-poly curve with 100% at your 4.15 V charge cutoff.
+ * PLACEHOLDER: replace with points measured on your actual cell.
+ */
+struct soc_point {
+	float volt;
+	float soc;
+};
+
+static const struct soc_point soc_table[] = {
+	{4.15f, 100.0f},
+	{4.08f, 90.0f},
+	{4.00f, 80.0f},
+	{3.93f, 70.0f},
+	{3.87f, 60.0f},
+	{3.82f, 50.0f},
+	{3.79f, 40.0f},
+	{3.77f, 30.0f},
+	{3.74f, 20.0f},
+	{3.68f, 10.0f},
+	{3.45f, 5.0f},
+	{3.00f, 0.0f},
+};
+
+static const struct device *const charger = DEVICE_DT_GET(CHARGER_NODE);
+
+static float v_filtered = -1.0f;
+static int batt_level = -1;
+
+static int read_charger(float *v, float *i, float *t, int32_t *status)
+{
+	struct sensor_value val;
+
+	sensor_sample_fetch(charger);
+	sensor_channel_get(charger, SENSOR_CHAN_GAUGE_VOLTAGE, &val);
+	*v = sensor_value_to_float(&val);
+
+	sensor_channel_get(charger, SENSOR_CHAN_GAUGE_TEMP, &val);
+	*t = sensor_value_to_float(&val);
+
+	sensor_channel_get(charger, SENSOR_CHAN_GAUGE_AVG_CURRENT, &val);
+	*i = -sensor_value_to_float(&val);
+
+	sensor_channel_get(charger, SENSOR_CHAN_NPM13XX_CHARGER_STATUS, &val);
+	*status = val.val1;
+
+	return 0;
+}
+
+static enum pmic_charge_state decode_status(int32_t status)
+{
+	if (!(status & CHG_STATUS_BATTERY_DETECTED)) {
+		return PMIC_CHG_NO_BATTERY;
+	}
+	if (status & CHG_STATUS_COMPLETE) {
+		return PMIC_COMPLETE;
+	}
+	if (status & CHG_STATUS_LESS) {
+		return PMIC_LESS;
+	}
+	if (status & CHG_STATUS_CC) {
+		return PMIC_CHG_CC;
+	}
+	if (status & CHG_STATUS_CV) {
+		return PMIC_CHG_CV;
+	}
+	return PMIC_CHG_IDLE;
+}
+
+static float soc_from_voltage(float v)
+{
+	const size_t n = ARRAY_SIZE(soc_table);
+
+	if (v >= soc_table[0].volt) {
+		return soc_table[0].soc;
+	}
+	if (v <= soc_table[n - 1].volt) {
+		return soc_table[n - 1].soc;
+	}
+
+	for (size_t k = 1; k < n; k++) {
+		if (v >= soc_table[k].volt) {
+			const struct soc_point *hi = &soc_table[k - 1];
+			const struct soc_point *lo = &soc_table[k];
+			float frac = (v - lo->volt) / (hi->volt - lo->volt);
+
+			return lo->soc + frac * (hi->soc - lo->soc);
+		}
+	}
+	return 0.0f;
+}
+
+static float rest_voltage(float v, float i)
+{
+	float v_rest = v + i * BATT_R_INTERNAL_OHM;
+
+	if (v_filtered < 0.0f) {
+		v_filtered = v_rest;
+	} else {
+		v_filtered += BATT_V_FILTER_ALPHA * (v_rest - v_filtered);
+	}
+	return v_filtered;
+}
+
+enum pmic_batt_level pmic_batt_level_get(const struct pmic_battery_status *s)
+{
+	const float soc = s->soc;
+
+	if (s->charge_state == PMIC_COMPLETE) {
+		batt_level = 100;
+	} else if (batt_level < 0) {
+		/* First reading: plain round-down, no hysteresis yet. */
+		batt_level = (soc >= 100.0f) ? 100 : ((int)soc / 25) * 25;
+		if (batt_level < 0) {
+			batt_level = 0;
+		}
+	} else {
+		/* Step up only once SoC is clearly past the next step (100 needs 100%). */
+		while (batt_level < 100) {
+			float up = (float)batt_level + 25.0f + BATT_LEVEL_HYST_PCT;
+
+			if (up > 100.0f) {
+				up = 100.0f;
+			}
+			if (soc < up) {
+				break;
+			}
+			batt_level += 25;
+		}
+
+		/* Step down only once SoC is clearly below the current step. */
+		while (batt_level > 0 && soc < (float)batt_level - BATT_LEVEL_HYST_PCT) {
+			batt_level -= 25;
+		}
+	}
+
+	return (enum pmic_batt_level)batt_level;
+}
+
+const char *pmic_charge_state_str(enum pmic_charge_state s)
+{
+	switch (s) {
+	case PMIC_CHG_NO_BATTERY:
+		return "no battery";
+	case PMIC_CHG_IDLE:
+		return "not charging";
+	case PMIC_LESS:
+		return "trickle charging (battery low)";
+	case PMIC_CHG_CC:
+		return "charging (CC)";
+	case PMIC_CHG_CV:
+		return "charging (CV)";
+	case PMIC_COMPLETE:
+		return "charge complete";
+	default:
+		return "unknown";
+	}
+}
+
+int pmic_battery_init(void)
+{
+	struct pmic_battery_status first;
+
+	if (!device_is_ready(charger)) {
+		printk("CHARGER: device not ready\n");
+		return -ENODEV;
+	}
+
+	pmic_battery_update(&first);
+
+	printk("BATTERY: started, %.3f V, ~%d%%, %s\n", (double)first.voltage,
+	       (int)first.soc, pmic_charge_state_str(first.charge_state));
+	return 0;
+}
+
+int pmic_battery_update(struct pmic_battery_status *out)
+{
+	int32_t status;
+
+	read_charger(&out->voltage, &out->current, &out->temp, &status);
+
+	out->charge_state = decode_status(status);
+	out->soc = soc_from_voltage(rest_voltage(out->voltage, out->current));
+	return 0;
+}
