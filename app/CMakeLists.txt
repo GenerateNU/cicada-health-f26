@@ -13,9 +13,13 @@ project(firepod)
 target_sources(app PRIVATE 
     src/main.c
     src/pmic/pmic_rails.c
+    src/pmic/chargeStatus.c
+    src/pmic/dockDetect.c
 )
 
 target_include_directories(app PRIVATE include)
+target_include_directories(app PRIVATE src)
+target_include_directories(app PRIVATE CHIPSEL_594X)
 
 #[[
 Example from my capstone project:

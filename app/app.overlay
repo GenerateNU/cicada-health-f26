@@ -1,14 +1,25 @@
 /*
+*
 * Hardware Overlay
-* WS2812B LED strip:
-*   MOSI: GPIO5  (SPI2)
-*nRF52832:
-*   UART
+*
 */
+#include <zephyr/dt-bindings/led/led.h>
 #include <zephyr/dt-bindings/regulator/npm13xx.h>
 
+/ {
+    zephyr,user {
+        ad5940-cs-gpios = <&gpio0 26 GPIO_ACTIVE_LOW>;
+        ad5940-int-gpios = <&gpio0 8 GPIO_ACTIVE_LOW>;
+        ad5940-rst-gpios = <&gpio0 9 GPIO_ACTIVE_LOW>;
+    };
+};
+
+&reg {
+    regulator-initial-mode = <NRF5X_REG_MODE_LDO>;
+};
+
 &pinctrl {
-     /* I2C */
+    /* I2C */
     i2c0_default: i2c0_default {
         group1 {
             psels = <NRF_PSEL(TWIM_SDA, 0, 11)>,
@@ -16,15 +27,45 @@
         };
     };
 
+    i2c0_sleep: i2c0_sleep {
+        group1 {
+            psels = <NRF_PSEL(TWIM_SDA, 0, 11)>,
+                    <NRF_PSEL(TWIM_SCL, 0 ,12)>;
+            low-power-enable;
+        };
+    };
+
+     /* SPI1 - AFE */
+    spim1_default: spim1_default {
+        group1 {
+            psels = <NRF_PSEL(SPIM_MISO, 0, 27)>,
+                    <NRF_PSEL(SPIM_MOSI, 0, 28)>,
+                    <NRF_PSEL(SPIM_SCK, 0 , 25)>;
+        };
+    };
+
+    spim1_sleep: spim1_sleep {
+        group1 {
+            psels = <NRF_PSEL(SPIM_MISO, 0, 27)>,
+                    <NRF_PSEL(SPIM_MOSI, 0, 28)>,
+                    <NRF_PSEL(SPIM_SCK, 0 , 25)>;
+            low-power-enable;
+        };
+    };
 };
 
-/*
- * This board has no DC/DC inductor between DCC and DEC4, so the nRF52832 must
- * run from its internal LDO. The nrf52dk default (DCDC) makes the chip hang in
- * low-power sleep unless a debugger is attached.
- */
-&reg {
-    regulator-initial-mode = <NRF5X_REG_MODE_LDO>; /* NRF5X_REG_MODE_LDO */
+/*------------- For AFE - AD5941 -------------------- */
+&spi1 {
+    status = "okay";
+    pinctrl-0 = <&spim1_default>;
+    pinctrl-1 = <&spim1_sleep>;
+    pinctrl-names = "default", "sleep";
+
+    afe: ad5941@0 {
+        compatible = "adi,ad5941";
+        reg = <0>;
+        spi-max-frequency = <8000000>;
+    };
 };
 
 /* For PMIC - NPM1304*/
@@ -38,6 +79,8 @@
     npm1304: pmic@6b {
         compatible = "nordic,npm1304";
         reg = <0x6b>;
+        host-int-gpios = <&gpio0 13 GPIO_ACTIVE_HIGH>;
+        pmic-int-pin = <1>;
 
         regulators {
             compatible = "nordic,npm1304-regulator";
@@ -59,13 +102,12 @@
 
         npm1304_charger: charger {
             compatible = "nordic,npm1304-charger";
-                term-microvolt = <4150000>;        /* 4.15 V cutoff */
-                current-microamp = <15000>;         /* 20 mA charge current */
-                vbus-limit-microamp = <500000>;
-                thermistor-ohms = <10000>;
-                thermistor-beta = <3380>;
-                charging-enable;
+            term-microvolt = <4150000>;
+            current-microamp = <20000>;
+            vbus-limit-microamp = <500000>;
+            thermistor-ohms = <0>;
+            thermistor-beta = <3380>;
+            charging-enable;
         };
-
     };
 };

@@ -42,6 +42,9 @@ struct soc_point {
 	float soc;
 };
 
+/*
+ * PLACEHOLDER: determine if these are the right values for what the percentage of charge is for the battery
+ */
 static const struct soc_point soc_table[] = {
 	{4.15f, 100.0f},
 	{4.08f, 90.0f},
@@ -62,6 +65,10 @@ static const struct device *const charger = DEVICE_DT_GET(CHARGER_NODE);
 static float v_filtered = -1.0f;
 static int batt_level = -1;
 
+/**
+ * Read one sample from the nPM1304 charger - battery voltage (V), temperature
+ * (deg C), average current (A) 
+ */
 static int read_charger(float *v, float *i, float *t, int32_t *status)
 {
 	struct sensor_value val;
@@ -82,6 +89,9 @@ static int read_charger(float *v, float *i, float *t, int32_t *status)
 	return 0;
 }
 
+/**
+ * Turn the raw charger status bits into one pmic_charge_state.
+ */
 static enum pmic_charge_state decode_status(int32_t status)
 {
 	if (!(status & CHG_STATUS_BATTERY_DETECTED)) {
@@ -102,6 +112,9 @@ static enum pmic_charge_state decode_status(int32_t status)
 	return PMIC_CHG_IDLE;
 }
 
+/**
+ * Convert a resting battery voltage into a state of charge (0-100 %).
+ */
 static float soc_from_voltage(float v)
 {
 	const size_t n = ARRAY_SIZE(soc_table);
@@ -125,6 +138,9 @@ static float soc_from_voltage(float v)
 	return 0.0f;
 }
 
+/**
+ * Estimate the battery's resting voltage from a loaded reading.
+ */
 static float rest_voltage(float v, float i)
 {
 	float v_rest = v + i * BATT_R_INTERNAL_OHM;
@@ -137,6 +153,9 @@ static float rest_voltage(float v, float i)
 	return v_filtered;
 }
 
+/**
+ * Round the SoC to a 0 / 25 / 50 / 75 / 100 battery level flag.
+ */
 enum pmic_batt_level pmic_batt_level_get(const struct pmic_battery_status *s)
 {
 	const float soc = s->soc;
@@ -192,6 +211,9 @@ const char *pmic_charge_state_str(enum pmic_charge_state s)
 	}
 }
 
+/**
+ * Check the charger is ready and take a first battery reading.
+ */
 int pmic_battery_init(void)
 {
 	struct pmic_battery_status first;
@@ -208,6 +230,16 @@ int pmic_battery_init(void)
 	return 0;
 }
 
+/**
+ * Take a new battery reading and fill in *out.
+ *
+ * Reads the charger, decodes the charge state, and computes SoC from the
+ * filtered resting voltage. voltage and current in *out are the raw loaded
+ * readings, not the compensated values.
+ *
+ * Call this periodically; pass the result to pmic_batt_level_get() to get
+ * the 25 % level flag. Always returns 0.
+ */
 int pmic_battery_update(struct pmic_battery_status *out)
 {
 	int32_t status;
@@ -216,5 +248,10 @@ int pmic_battery_update(struct pmic_battery_status *out)
 
 	out->charge_state = decode_status(status);
 	out->soc = soc_from_voltage(rest_voltage(out->voltage, out->current));
+
+	printk("BATTERY: %.3f V, ~%d%%, %s\n", (double)out->voltage,
+       (int)out->soc, pmic_charge_state_str(out->charge_state));
+	printk("BATTERY: level flag %d%%\n", pmic_batt_level_get(&out));
+
 	return 0;
 }

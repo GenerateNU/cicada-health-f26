@@ -3,6 +3,7 @@
 
 #include <zephyr/device.h>
 #include <zephyr/devicetree.h>
+#include <zephyr/drivers/i2c.h>
 #include <zephyr/drivers/regulator.h>
 #include <zephyr/kernel.h>
 
@@ -106,4 +107,25 @@ int pmic_rails_init(void)
 	 * AD5941 hibernates.
 	 */
 	return 0;
+}
+
+void i2c_scan(void)
+{
+	const struct device *i2c_dev = DEVICE_DT_GET(DT_NODELABEL(i2c0));
+	uint8_t dummy;
+	int found = 0;
+
+	if (!device_is_ready(i2c_dev)) {
+		printk("I2C bus not ready\n");
+		return;
+	}
+
+	printk("Scanning I2C bus...\n");
+	for (uint8_t addr = 0x08; addr <= 0x77; addr++) {
+		if (i2c_read(i2c_dev, &dummy, 1, addr) == 0) {
+			printk("  Found device at 0x%02X\n", addr);
+			found++;
+		}
+	}
+	printk("Scan done, %d device(s) found\n", found);
 }

@@ -19,4 +19,7 @@
 void pmic_rails_print_status(void);
 int pmic_rails_init(void);
 
+/** @brief Probe i2c0 addresses 0x08-0x77 and print any that ACK. */
+void i2c_scan(void);
+
 #endif /* CICADA_PMIC_RAILS_H_ */
