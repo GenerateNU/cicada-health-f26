@@ -30,7 +30,7 @@ int main(void)
     k_tid_t state_tid = k_thread_create(
         &state_thread_data, state_stack,
         K_THREAD_STACK_SIZEOF(state_stack),
-        state_thread, NULL, NULL, NULL,
+        state_tid, NULL, NULL, NULL,
         STATE_PRIORITY, 0, K_NO_WAIT);
     k_thread_name_set(state_tid, "state");
 
@@ -38,7 +38,7 @@ int main(void)
     k_tid_t afe_tid = k_thread_create(
         &afe_thread_data, afe_stack,
         K_THREAD_STACK_SIZEOF(afe_stack),
-        afe_thread, NULL, NULL, NULL,
+        afe_tid, NULL, NULL, NULL,
         AFE_PRIORITY, 0, K_NO_WAIT);
     k_thread_name_set(afe_tid, "afe");
 
@@ -46,7 +46,7 @@ int main(void)
     k_tid_t data_tid = k_thread_create(
         &data_thread_data, data_stack,
         K_THREAD_STACK_SIZEOF(data_stack),
-        data_thread, NULL, NULL, NULL,
+        data_tid, NULL, NULL, NULL,
         DATA_PRIORITY, 0, K_NO_WAIT);
     k_thread_name_set(data_tid, "data");
 
@@ -54,7 +54,7 @@ int main(void)
     k_tid_t uart_tid = k_thread_create(
         &uart_thread_data, uart_stack,
         K_THREAD_STACK_SIZEOF(uart_stack),
-        uart_thread, NULL, NULL, NULL,
+        uart_tid, NULL, NULL, NULL,
         UART_PRIORITY, 0, K_NO_WAIT);
     k_thread_name_set(uart_tid, "uart");
 

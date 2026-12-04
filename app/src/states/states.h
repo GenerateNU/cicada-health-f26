@@ -16,7 +16,6 @@ typedef enum {
 
 typedef enum {
     ERROR_NONE = 0,
-    ERROR_OVERHEATING,
     ERROR_OVERCHARGING,
     ERROR_AFE_INIT,
     ERROR_BLE_CONNECTION,
