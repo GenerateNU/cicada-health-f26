@@ -1,7 +1,12 @@
 #include "states.h"
+#include "error.h"
 #include <zephyr/kernel.h>
 
-sm_ctx_t g_sm = {
+/* Only reachable through the functions below, which hold sm_mutex.
+ * k_mutex is recursive, so a locked function can call another one. */
+K_MUTEX_DEFINE(sm_mutex);
+
+static sm_ctx_t g_sm = {
     .current            = STATE_IDLE,
     .previous           = STATE_IDLE,
     .error_code         = ERROR_NONE,
@@ -27,9 +32,26 @@ const char *get_state_name(system_state_t state)
     }
 }
 
+static bool *flag_ptr(sm_flag_t flag)
+{
+    switch (flag) {
+        case SM_FLAG_PLACED_IN_CASE:    return &g_sm.placed_in_case;
+        case SM_FLAG_AFE_READY:         return &g_sm.afe_ready;
+        case SM_FLAG_DEVICE_REMOVED:    return &g_sm.device_removed;
+        case SM_FLAG_BLE_CONNECTED:     return &g_sm.ble_connected;
+        case SM_FLAG_DATA_TRANSFERRED:  return &g_sm.data_transferred;
+        default:                        return NULL;
+    }
+}
+
 void sm_transition(system_state_t new_state)
 {
-    if (new_state == g_sm.current) return;
+    k_mutex_lock(&sm_mutex, K_FOREVER);
+
+    if (new_state == g_sm.current) {
+        k_mutex_unlock(&sm_mutex);
+        return;
+    }
 
     printk("State: %s -> %s \n", get_state_name(g_sm.current), get_state_name(new_state));
 
@@ -52,15 +74,74 @@ void sm_transition(system_state_t new_state)
         case STATE_ERROR:       error_entry();      break;
         default: break;
     }
+
+    k_mutex_unlock(&sm_mutex);
 }
 
 void sm_init(void)
 {
+    k_mutex_lock(&sm_mutex, K_FOREVER);
+
     g_sm.current    = STATE_IDLE;
-    g_sm.previous    = STATE_IDLE;
+    g_sm.previous   = STATE_IDLE;
     g_sm.error_code = ERROR_NONE;
 
     printk("State machine intialized. Current state: %s \n", get_state_name(g_sm.current));
+    idle_entry();
+
+    k_mutex_unlock(&sm_mutex);
+}
+
+system_state_t sm_get_state(void)
+{
+    k_mutex_lock(&sm_mutex, K_FOREVER);
+    system_state_t state = g_sm.current;
+    k_mutex_unlock(&sm_mutex);
+    return state;
+}
+
+void sm_set_flag(sm_flag_t flag)
+{
+    k_mutex_lock(&sm_mutex, K_FOREVER);
+    bool *f = flag_ptr(flag);
+    if (f) {
+        *f = true;
+    }
+    k_mutex_unlock(&sm_mutex);
+}
+
+bool sm_get_flag(sm_flag_t flag)
+{
+    k_mutex_lock(&sm_mutex, K_FOREVER);
+    bool *f = flag_ptr(flag);
+    bool val = f ? *f : false;
+    k_mutex_unlock(&sm_mutex);
+    return val;
+}
+
+error_code_t sm_get_error(void)
+{
+    k_mutex_lock(&sm_mutex, K_FOREVER);
+    error_code_t code = g_sm.error_code;
+    k_mutex_unlock(&sm_mutex);
+    return code;
+}
+
+void sm_raise_error(error_code_t code)
+{
+    /* Set the code and transition under one lock so error_entry()
+     * always sees the code that caused the error. */
+    k_mutex_lock(&sm_mutex, K_FOREVER);
+    g_sm.error_code = code;
+    sm_transition(STATE_ERROR);
+    k_mutex_unlock(&sm_mutex);
+}
+
+void sm_clear_error(void)
+{
+    k_mutex_lock(&sm_mutex, K_FOREVER);
+    g_sm.error_code = ERROR_NONE;
+    k_mutex_unlock(&sm_mutex);
 }
 
 /******** Transition Entry Functions ********/
@@ -102,4 +183,11 @@ void done_entry(void)
 void error_entry(void)
 {
     printk("Entering ERROR - code: %d \n", g_sm.error_code);
+
+    switch (g_sm.error_code) {
+        case ERROR_OVERCHARGING:    overcharging_error();   break;
+        case ERROR_AFE_INIT:        afe_error();            break;
+        case ERROR_BLE_CONNECTION:  pairing_error();        break;
+        default:                    break;
+    }
 }

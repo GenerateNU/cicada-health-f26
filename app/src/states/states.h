@@ -32,11 +32,25 @@ typedef struct {
     bool           data_transferred;
 } sm_ctx_t;
 
-extern sm_ctx_t g_sm;
+typedef enum {
+    SM_FLAG_PLACED_IN_CASE = 0,
+    SM_FLAG_AFE_READY,
+    SM_FLAG_DEVICE_REMOVED,
+    SM_FLAG_BLE_CONNECTED,
+    SM_FLAG_DATA_TRANSFERRED,
+} sm_flag_t;
 
 const char *get_state_name(system_state_t state);
 void sm_init(void);
 void sm_transition(system_state_t new_state);
+
+/*** Thread-safe access to the state machine (all calls take the SM mutex) ***/
+system_state_t sm_get_state(void);
+void           sm_set_flag(sm_flag_t flag);
+bool           sm_get_flag(sm_flag_t flag);
+error_code_t   sm_get_error(void);
+void           sm_raise_error(error_code_t code);   /* sets code + goes to ERROR */
+void           sm_clear_error(void);
 
 /*** Transition Entry Functions ***/
 void idle_entry(void);

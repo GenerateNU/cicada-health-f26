@@ -14,7 +14,10 @@ target_sources(app PRIVATE
     src/error/error.c
 )
 
-target_include_directories(app PRIVATE include)
+target_include_directories(app PRIVATE
+    src/states
+    src/error
+)
 
 #[[
 Example from my capstone project:
