@@ -1,0 +1,10 @@
+# Application Kconfig
+
+config CICADA_PMIC_DEBUG
+	bool "nPM1304 bring-up debug helpers"
+	default n
+	help
+	  Build i2c_scan() and pmic_rails_print_status() and call them at boot.
+	  Bring-up tools only; keep disabled in production.
+
+source "Kconfig.zephyr"

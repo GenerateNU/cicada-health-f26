@@ -2,6 +2,7 @@
 #define STATES_H
 
 #include <zephyr/kernel.h>
+#include <zephyr/sys/atomic.h>
 
 typedef enum {
     STATE_IDLE = 0,
@@ -20,6 +21,26 @@ typedef enum {
     ERROR_AFE_INIT,
     ERROR_BLE_CONNECTION,
 }   error_code_t;
+
+/*
+ * Events posted to the state thread. Only the state thread reads the queue
+ * and changes state; every other thread/callback just posts with
+ * k_msgq_put(&event_queue, &evt, K_NO_WAIT).
+ */
+typedef enum {
+    EVT_IN_CASE = 0,          /* VBUS present: device placed in the case  */
+    EVT_REMOVED_FROM_CASE,    /* VBUS gone (debounced): removed from case */
+    EVT_OVERCHARGE,           /* nPM13xx NPM13XX_EVENT_CHG_ERROR          */
+} system_event_t;
+
+/* Defined in main.c */
+extern struct k_msgq event_queue;
+
+/* Battery reporting (UART thread) is active only while in CHARGING.
+ * charging_entry() sets the flag and gives the semaphore; charging_exit()
+ * clears the flag. Defined in main.c. */
+extern struct k_sem batt_report_sem;
+extern atomic_t     batt_report_active;
 
 typedef struct {
     system_state_t current;
@@ -41,7 +62,7 @@ typedef enum {
 } sm_flag_t;
 
 const char *get_state_name(system_state_t state);
-void sm_init(void);
+void sm_init(error_code_t boot_error);  /* ERROR_NONE -> IDLE, else -> ERROR */
 void sm_transition(system_state_t new_state);
 
 /*** Thread-safe access to the state machine (all calls take the SM mutex) ***/
@@ -61,5 +82,8 @@ void pairing_entry(void);
 void connected_entry(void);
 void done_entry(void);
 void error_entry(void);
+
+/*** Transition Exit Functions ***/
+void charging_exit(void);
 
 #endif

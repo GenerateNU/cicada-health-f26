@@ -55,6 +55,10 @@ void sm_transition(system_state_t new_state)
 
     printk("State: %s -> %s \n", get_state_name(g_sm.current), get_state_name(new_state));
 
+    if (g_sm.current == STATE_CHARGING) {
+        charging_exit();
+    }
+
     g_sm.previous          = g_sm.current;
     g_sm.current           = new_state;
     g_sm.placed_in_case    = false;
@@ -78,16 +82,24 @@ void sm_transition(system_state_t new_state)
     k_mutex_unlock(&sm_mutex);
 }
 
-void sm_init(void)
+/*
+ * Called once from main() before any thread exists. A boot-time failure
+ * (e.g. PMIC rails) starts the machine directly in ERROR with that code.
+ */
+void sm_init(error_code_t boot_error)
 {
     k_mutex_lock(&sm_mutex, K_FOREVER);
 
-    g_sm.current    = STATE_IDLE;
-    g_sm.previous   = STATE_IDLE;
-    g_sm.error_code = ERROR_NONE;
+    g_sm.current    = (boot_error == ERROR_NONE) ? STATE_IDLE : STATE_ERROR;
+    g_sm.previous   = g_sm.current;
+    g_sm.error_code = boot_error;
 
     printk("State machine intialized. Current state: %s \n", get_state_name(g_sm.current));
-    idle_entry();
+    if (g_sm.current == STATE_ERROR) {
+        error_entry();
+    } else {
+        idle_entry();
+    }
 
     k_mutex_unlock(&sm_mutex);
 }
@@ -153,6 +165,15 @@ void idle_entry(void)
 void charging_entry(void)
 {
     printk("Entering CHARGING \n");
+    /* Start battery reporting in the UART thread. */
+    atomic_set(&batt_report_active, 1);
+    k_sem_give(&batt_report_sem);
+}
+
+void charging_exit(void)
+{
+    /* Stop battery reporting; the UART thread sees this on its next loop. */
+    atomic_set(&batt_report_active, 0);
 }
 
 void prep_entry(void)

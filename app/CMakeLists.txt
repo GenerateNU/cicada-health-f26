@@ -12,11 +12,16 @@ target_sources(app PRIVATE
     src/main.c
     src/states/states.c
     src/error/error.c
+    src/pmic/chargeStatus.c
+    src/pmic/dockDetect.c
+    src/pmic/pmic_rails.c
+    src/pmic/chargeFault.c
 )
 
 target_include_directories(app PRIVATE
     src/states
     src/error
+    src/pmic
 )
 
 #[[
