@@ -1,5 +1,6 @@
 #include "states.h"
 #include "error.h"
+#include "uart.h"
 #include <zephyr/kernel.h>
 
 /* Only reachable through the functions below, which hold sm_mutex.
@@ -57,6 +58,8 @@ void sm_transition(system_state_t new_state)
 
     if (g_sm.current == STATE_CHARGING) {
         charging_exit();
+    } else if (g_sm.current == STATE_ERROR) {
+        error_exit();
     }
 
     g_sm.previous          = g_sm.current;
@@ -176,6 +179,15 @@ void charging_exit(void)
     atomic_set(&batt_report_active, 0);
 }
 
+void error_exit(void)
+{
+    /* Clear the error code and the bits error_entry() reported to the case
+     * (lock-free, never blocks). */
+    printk("Leaving ERROR - clearing code %d \n", g_sm.error_code);
+    g_sm.error_code = ERROR_NONE;
+    case_link_update_error(ERR_PMIC | ERR_AFE | ERR_BLE, false);
+}
+
 void prep_entry(void)
 {
     printk("Entering PREP \n");
@@ -204,6 +216,15 @@ void done_entry(void)
 void error_entry(void)
 {
     printk("Entering ERROR - code: %d \n", g_sm.error_code);
+
+    /* Report to the case. Best effort: lock-free, never blocks; the UART
+     * thread sends it only if docked. */
+    switch (g_sm.error_code) {
+        case ERROR_OVERCHARGING:    case_link_update_error(ERR_PMIC, true); break;
+        case ERROR_AFE_INIT:        case_link_update_error(ERR_AFE, true);  break;
+        case ERROR_BLE_CONNECTION:  case_link_update_error(ERR_BLE, true);  break;
+        default:                    break;
+    }
 
     switch (g_sm.error_code) {
         case ERROR_OVERCHARGING:    overcharging_error();   break;

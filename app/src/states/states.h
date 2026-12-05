@@ -38,7 +38,8 @@ extern struct k_msgq event_queue;
 
 /* Battery reporting (UART thread) is active only while in CHARGING.
  * charging_entry() sets the flag and gives the semaphore; charging_exit()
- * clears the flag. Defined in main.c. */
+ * clears the flag. The semaphore is also the UART thread's wake for case
+ * link status changes (case_link_init()). Defined in main.c. */
 extern struct k_sem batt_report_sem;
 extern atomic_t     batt_report_active;
 
@@ -85,5 +86,6 @@ void error_entry(void);
 
 /*** Transition Exit Functions ***/
 void charging_exit(void);
+void error_exit(void);
 
 #endif

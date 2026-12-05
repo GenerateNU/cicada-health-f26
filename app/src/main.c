@@ -7,6 +7,7 @@
 #include "dockDetect.h"
 #include "chargeStatus.h"
 #include "chargeFault.h"
+#include "uart.h"
 
 /* Set any of these to 1 to exercise an error path */
 #ifndef SIMULATE_AFE_FAIL
@@ -28,6 +29,9 @@
 
 /* How often the UART thread reports the battery while in CHARGING. */
 #define BATT_REPORT_PERIOD_S  30
+
+/* How long the device stays in ERROR before returning to IDLE. */
+#define ERROR_HOLD_S  180
 
 /******** State machine event queue ********/
 K_MSGQ_DEFINE(event_queue, sizeof(system_event_t), 8, 4);
@@ -157,6 +161,31 @@ void state_thread(void *p1, void *p2, void *p3)
             sm_transition(STATE_IDLE);
             break;
 
+        /* ── ERROR: hold for ERROR_HOLD_S, then go back to IDLE ── */
+        case STATE_ERROR: {
+            int64_t until = k_uptime_get() + (int64_t)ERROR_HOLD_S * MSEC_PER_SEC;
+            int64_t left;
+
+            /* Keep reading events so the queue doesn't fill up. */
+            while ((left = until - k_uptime_get()) > 0) {
+                if (k_msgq_get(&event_queue, &evt, K_MSEC(left)) == 0 &&
+                    evt == EVT_IN_CASE) {
+                    /* Docked again: wake the UART thread so an error code
+                     * that was raised while undocked gets sent now. */
+                    k_sem_give(&batt_report_sem);
+                }
+            }
+
+            sm_transition(STATE_IDLE);
+
+            /* The EVT_IN_CASE (if any) was consumed above. If still docked,
+             * re-post it so IDLE goes on to CHARGING as usual. */
+            if (pmic_is_docked()) {
+                post_event(EVT_IN_CASE);
+            }
+            break;
+        }
+
         default:
             printk("Unknown state: %d\n", sm_get_state());
             k_msleep(1000);
@@ -187,18 +216,42 @@ void data_thread(void *p1, void *p2, void *p3)
     }
 }
 
-/* Send battery status to the charging case.
- * TODO: replace printk with the UART driver once it exists. */
+/* Map the PMIC charge state onto the case link's charge field. */
+static enum charge_state case_charge_state(enum pmic_charge_state state)
+{
+    switch (state) {
+    case PMIC_CHG_IDLE:
+        return CHG_NOT_CHARGING;
+    case PMIC_LESS:
+    case PMIC_CHG_CC:
+    case PMIC_CHG_CV:
+        return CHG_CHARGING;
+    case PMIC_COMPLETE:
+        return CHG_FULL;
+    case PMIC_CHG_NO_BATTERY:
+    default:
+        return CHG_ERROR;
+    }
+}
+
+/* Put the battery status into the case link frame (0/25/50/75/100 -> 0..4). */
 static void uart_send_status(enum pmic_batt_level level, enum pmic_charge_state state)
 {
-    printk("UART TX: battery %d%%, %s\n", (int)level, pmic_charge_state_str(state));
+    case_link_update_battery((enum batt_level)((int)level / 25));
+    case_link_update_charge(case_charge_state(state));
 }
 
 /*
- * Battery reporting. All chargeStatus calls after init happen here only
- * (the module keeps unlocked static state). Blocks with K_FOREVER until
- * charging_entry() gives batt_report_sem; stops once charging_exit()
- * clears batt_report_active.
+ * The only thread that touches the UART (through case_link_flush()).
+ *
+ * Battery reporting: all chargeStatus calls after init happen here only
+ * (the module keeps unlocked static state). It runs only while
+ * batt_report_active is set (CHARGING): once on entry, then every
+ * BATT_REPORT_PERIOD_S.
+ *
+ * Otherwise the thread blocks with K_FOREVER on batt_report_sem, which is
+ * given by charging_entry() and by every case link status change (e.g. the
+ * error code from error_entry()).
  */
 void uart_thread(void *p1, void *p2, void *p3)
 {
@@ -206,23 +259,38 @@ void uart_thread(void *p1, void *p2, void *p3)
     printk("UART thread started\n");
 
     struct pmic_battery_status status;
+    bool reporting = false;
+    int64_t next_report = 0;
 
     while (1) {
-        k_sem_take(&batt_report_sem, K_FOREVER);
+        k_timeout_t wait = K_FOREVER;
+        bool force = false;
 
-        while (atomic_get(&batt_report_active)) {
-            int ret = pmic_battery_update(&status);
+        if (atomic_get(&batt_report_active)) {
+            int64_t now = k_uptime_get();
 
-            if (ret < 0) {
-                printk("UART: battery read failed (%d)\n", ret);
-            } else {
-                uart_send_status(pmic_batt_level_get(&status), status.charge_state);
+            if (!reporting || now >= next_report) {
+                reporting = true;
+                next_report = now + (int64_t)BATT_REPORT_PERIOD_S * MSEC_PER_SEC;
+
+                int ret = pmic_battery_update(&status);
+
+                if (ret < 0) {
+                    printk("UART: battery read failed (%d)\n", ret);
+                } else {
+                    uart_send_status(pmic_batt_level_get(&status), status.charge_state);
+                    force = true;   /* send every period, even if unchanged */
+                }
             }
-
-            /* Wait one period. Re-entering CHARGING gives the semaphore
-             * and wakes this early, which is fine. */
-            k_sem_take(&batt_report_sem, K_SECONDS(BATT_REPORT_PERIOD_S));
+            wait = K_MSEC(next_report - now);
+        } else {
+            reporting = false;
         }
+
+        /* Sends only if docked and something changed (or forced). */
+        case_link_flush(force);
+
+        k_sem_take(&batt_report_sem, wait);
     }
 }
 
@@ -248,6 +316,12 @@ int main(void)
     ret = pmic_battery_init();
     if (ret < 0) {
         printk("PMIC: battery init failed (%d)\n", ret);
+    }
+
+    /* Before sm_init(): a boot error's error_entry() updates the case link. */
+    ret = case_link_init(&batt_report_sem);
+    if (ret < 0) {
+        printk("UART: case link init failed (%d)\n", ret);
     }
 
     sm_init(boot_error);

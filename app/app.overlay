@@ -1,39 +1,136 @@
 /*
+*
 * Hardware Overlay
-* WS2812B LED strip:
-*   MOSI: GPIO5  (SPI2)
+*
 */
 #include <zephyr/dt-bindings/led/led.h>
+#include <zephyr/dt-bindings/regulator/npm13xx.h>
+
+/ {
+    zephyr,user {
+        ad5940-cs-gpios = <&gpio0 26 GPIO_ACTIVE_LOW>;
+        ad5940-int-gpios = <&gpio0 8 GPIO_ACTIVE_LOW>;
+        ad5940-rst-gpios = <&gpio0 9 GPIO_ACTIVE_LOW>;
+    };
+};
+
+&reg {
+    regulator-initial-mode = <NRF5X_REG_MODE_LDO>;
+};
 
 &pinctrl {
-     /* SPI2 — WS2812B LED strip data line */
-    spim2_default: spim2_default {
+    /* I2C */
+    i2c0_default: i2c0_default {
         group1 {
-            psels = <NRF_PSEL(SPIM_SCK, 0, 4)>,
-                    <NRF_PSEL(SPIM_MOSI, 0 ,8)>;
+            psels = <NRF_PSEL(TWIM_SDA, 0, 11)>,
+                    <NRF_PSEL(TWIM_SCL, 0 ,12)>;
+        };
+    };
+
+    i2c0_sleep: i2c0_sleep {
+        group1 {
+            psels = <NRF_PSEL(TWIM_SDA, 0, 11)>,
+                    <NRF_PSEL(TWIM_SCL, 0 ,12)>;
+            low-power-enable;
+        };
+    };
+
+     /* SPI1 - AFE */
+    spim1_default: spim1_default {
+        group1 {
+            psels = <NRF_PSEL(SPIM_MISO, 0, 27)>,
+                    <NRF_PSEL(SPIM_MOSI, 0, 28)>,
+                    <NRF_PSEL(SPIM_SCK, 0 , 25)>;
+        };
+    };
+
+    spim1_sleep: spim1_sleep {
+        group1 {
+            psels = <NRF_PSEL(SPIM_MISO, 0, 27)>,
+                    <NRF_PSEL(SPIM_MOSI, 0, 28)>,
+                    <NRF_PSEL(SPIM_SCK, 0 , 25)>;
+            low-power-enable;
+        };
+    };
+
+     /* UART */
+     uart0_default: uart0_default {
+         group1 {
+             psels = <NRF_PSEL(UART_TX, 0, 6)>;
+         };
+     };
+
+     uart0_sleep: uart0_sleep {
+         group1 {
+             psels = <NRF_PSEL(UART_TX, 0, 6)>;
+             low-power-enable;
+         };
+     };
+};
+
+/*------------- For AFE - AD5941 -------------------- */
+&spi1 {
+    status = "okay";
+    pinctrl-0 = <&spim1_default>;
+    pinctrl-1 = <&spim1_sleep>;
+    pinctrl-names = "default", "sleep";
+
+    afe: ad5941@0 {
+        compatible = "adi,ad5941";
+        reg = <0>;
+        spi-max-frequency = <8000000>;
+    };
+};
+
+/* For PMIC - NPM1304*/
+&i2c0 {
+    status = "okay";
+    compatible = "nordic,nrf-twim";
+    pinctrl-0 = <&i2c0_default>;
+    pinctrl-1 = <&i2c0_sleep>;
+    pinctrl-names = "default", "sleep";
+
+    npm1304: pmic@6b {
+        compatible = "nordic,npm1304";
+        reg = <0x6b>;
+        host-int-gpios = <&gpio0 13 GPIO_ACTIVE_HIGH>;
+        pmic-int-pin = <1>;
+
+        regulators {
+            compatible = "nordic,npm1304-regulator";
+
+            npm1304_buck1: BUCK1 {
+                regulator-min-microvolt = <1800000>;
+                regulator-max-microvolt = <3000000>;
+                regulator-init-microvolt = <3000000>;
+                regulator-always-on;
+            };
+
+            npm1304_ldo1: LDO1 {
+                regulator-min-microvolt = <3000000>;
+                regulator-max-microvolt = <3000000>;
+                regulator-init-microvolt = <3000000>;
+                regulator-initial-mode = <NPM13XX_LDSW_MODE_LDO>;
+            };
+        };
+
+        npm1304_charger: charger {
+            compatible = "nordic,npm1304-charger";
+            term-microvolt = <4150000>;
+            current-microamp = <20000>;
+            vbus-limit-microamp = <500000>;
+            thermistor-ohms = <0>;
+            thermistor-beta = <3380>;
+            charging-enable;
         };
     };
 };
 
-/*------------- For LED Strip -------------------- */
-&spi2 {
-    compatible = "nordic,nrf-spim";
+&uart0 {
     status = "okay";
-    pinctrl-0 = <&spim2_default>;
-    /delete-property/ pinctrl-1;
-    pinctrl-names = "default";
-
-    led_strip: ws2812@0 {
-        compatible = "worldsemi,ws2812-spi";
-        reg = <0>;
-        spi-max-frequency = <4000000>;
-        chain-length = <4>;
-        color-mapping = <2  /*GREEN*/
-                        1   /*RED */
-                        3>;   /*BLUE */
-        spi-one-frame = <0x70>;
-        spi-zero-frame = <0x40>;
-        bits-per-symbol = <8>;
-        reset-delay = <280>;
-    };
+    current-speed = <115200>;
+    disable-rx;
+    pinctrl-0 = <&uart0_default>;
+    pinctrl-1 = <&uart0_sleep>;
+    pinctrl-names = "default", "sleep";
 };
