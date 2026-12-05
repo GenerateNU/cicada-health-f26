@@ -21,7 +21,11 @@
 #ifndef SIMULATE_PAIRING_FAIL
 #define SIMULATE_PAIRING_FAIL 0
 #endif
+
+/* skip stuff for testing*/
 #define SKIP_CHARGING 1
+#define SKIP_DOCK 1
+#define TEST_COLLECT_TIME_S  180
 
 #define STATE_STACK_SIZE    2048
 #define STATE_PRIORITY      4
@@ -69,6 +73,15 @@ static void post_event(system_event_t evt)
     }
 }
 
+#if TEST_COLLECT_TIME_S
+static void test_collect_timer_expiry(struct k_timer *t)
+{
+    printk("TEST: collect timer done, faking EVT_IN_CASE\n");
+    post_event(EVT_IN_CASE);
+}
+K_TIMER_DEFINE(test_collect_timer, test_collect_timer_expiry, NULL);
+#endif
+
 /* Runs in the PMIC driver / system workqueue: only post, never transition. */
 static void on_dock_change(bool docked)
 {
@@ -93,6 +106,10 @@ void state_thread(void *p1, void *p2, void *p3)
 
         /* ── IDLE: wait to be placed in the case ── */
         case STATE_IDLE:
+        #if SKIP_CHARGING
+            k_sleep(K_SECONDS(2)); 
+            sm_transition(STATE_CHARGING);
+        #else
             if (pmic_is_docked()) {
                 sm_transition(STATE_CHARGING);
                 break;
@@ -101,14 +118,11 @@ void state_thread(void *p1, void *p2, void *p3)
             if (evt == EVT_IN_CASE) {
                 sm_transition(STATE_CHARGING);
             }
+        #endif
             break;
 
         /* ── CHARGING: wait to be removed from the case, or a fault ── */
         case STATE_CHARGING:
-        #if SKIP_CHARGING
-            k_sleep(K_SECONDS(2)); 
-            sm_transition(STATE_PREP);
-        #else
             k_msgq_get(&event_queue, &evt, K_FOREVER);
             switch (evt) {
             case EVT_REMOVED_FROM_CASE:
@@ -120,7 +134,6 @@ void state_thread(void *p1, void *p2, void *p3)
             default:
                 break;
             }
-        #endif
             break;
 
         /* ── PREP: AFE thread initializes and waits for sensor contact ── */
@@ -156,10 +169,18 @@ void state_thread(void *p1, void *p2, void *p3)
 
         /* ── COLLECT: AFE thread stores samples until removal ── */
         case STATE_COLLECT:
+        #if TEST_COLLECT_TIME_S
+            /* Start once per visit, not on every event */
+            if (k_timer_remaining_get(&test_collect_timer) == 0) {
+                k_timer_start(&test_collect_timer, K_SECONDS(TEST_COLLECT_TIME_S), K_NO_WAIT);
+            }
+        #endif
+
             k_msgq_get(&event_queue, &evt, K_FOREVER);
             switch (evt) {
             case EVT_DEVICE_REMOVED:
                 break;
+
             case EVT_IN_CASE:
                 sm_set_flag(SM_FLAG_DEVICE_REMOVED);
                 sm_transition(STATE_PAIRING);
@@ -383,6 +404,8 @@ int main(void)
     if (ret < 0) {
         printk("PMIC: rail init failed (%d), starting in ERROR\n", ret);
         boot_error = ERROR_AFE_INIT;
+    } else {
+        printk("PMIC: rail init OK\n");
     }
 
 #ifdef CONFIG_CICADA_PMIC_DEBUG
@@ -393,34 +416,47 @@ int main(void)
     ret = pmic_battery_init();
     if (ret < 0) {
         printk("PMIC: battery init failed (%d)\n", ret);
+    } else {
+        printk("PMIC: battery init OK\n");
     }
 
     /* Before sm_init(): a boot error's error_entry() updates the case link. */
     ret = case_link_init(&batt_report_sem);
     if (ret < 0) {
         printk("UART: case link init failed (%d)\n", ret);
+    } else {
+        printk("UART: case link init OK\n");
     }
 
     sm_init(boot_error);
+    printk("SM: init OK\n");
 
     ret = pmic_dock_detect_init(on_dock_change);
     if (ret < 0) {
         printk("PMIC: dock detect init failed (%d)\n", ret);
+    } else {
+        printk("PMIC: dock detect init OK\n");
     }
 
     ret = pmic_fault_detect_init(on_charger_error);
     if (ret < 0) {
         printk("PMIC: fault detect init failed (%d)\n", ret);
+    } else {
+        printk("PMIC: fault detect init OK\n");
     }
 
     ret = storage_init();
     if (ret < 0) {
         printk("Storage: init failed (%d)\n", ret);
+    } else {
+        printk("Storage: init OK\n");
     }
 
     ret = ble_init();
     if (ret < 0) {
         printk("BLE: init failed (%d)\n", ret);
+    } else {
+        printk("BLE: init OK\n");
     }
     
     const struct device *hw_wdt = DEVICE_DT_GET_OR_NULL(DT_NODELABEL(wdt0));
@@ -432,6 +468,8 @@ int main(void)
     ret = task_wdt_init(hw_wdt);
     if (ret != 0) {
         printk("WDT: task_wdt_init failed (%d)\n", ret);
+    } else {
+        printk("WDT: task_wdt init OK%s\n", hw_wdt ? "" : " (no hw fallback)");
     }
 
     printk("creating state thread \n");

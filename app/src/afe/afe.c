@@ -325,6 +325,7 @@ void afe_thread(void *p1, void *p2, void *p3)
             } else { /* AFE_MODE_COLLECT */
                 struct afe_record rec = { .timestamp_ms = ts, .current_na = na };
                 int rc = storage_write(&rec, sizeof(rec));
+                printk("COLLECT:  t=%u ms  i=%d nA \n", (unsigned int)rec.timestamp_ms, (int)rec.current_na);
 
                 if (rc != 0 && !flash_err_posted) {
                     printk("AFE: storage_write failed (%d)\n", rc);
