@@ -22,7 +22,6 @@ enum pmic_batt_level {
 struct pmic_battery_status {
     float voltage;
     float current;
-    float temp;
     float soc;
     enum pmic_charge_state charge_state;
 };

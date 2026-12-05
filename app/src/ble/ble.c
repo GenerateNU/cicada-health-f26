@@ -1,0 +1,276 @@
+#include <zephyr/kernel.h>
+#include <zephyr/sys/atomic.h>
+#include <zephyr/bluetooth/bluetooth.h>
+#include <zephyr/bluetooth/conn.h>
+#include <zephyr/bluetooth/gatt.h>
+#include <zephyr/bluetooth/hci.h>
+#include <zephyr/bluetooth/uuid.h>
+#include <ble/ble.h>
+#include <ble/storage.h>
+#include "states.h"
+
+/*Servie UUID: 117173dc-c238-48d4-9b70-88b48f3134b1*/
+#define BT_UUID_PMIC_SVC_VAL  BT_UUID_128_ENCODE(0x117173dc, 0xc238, 0x48d4, 0x9b70, 0x88b48f3134b)
+#define BT_UUID_PMIC_SVC      BT_UUID_DECLARE_128(BT_UUID_PMIC_SVC_VAL)
+
+/*PMIC characteristic UUID: 637a4ded-0584-4456-9735-ee98f4564d57 */
+#define BT_UUID_PMIC_CHAR_VAL BT_UUID_128_ENCODE(0x637a4ded, 0x0584, 0x4456, 0x9735, 0xee98f4564d57)
+#define BT_UUID_PMIC_CHAR     BT_UUID_DECLARE_128(BT_UUID_PMIC_CHAR_VAL)
+
+/* CTRL UUID: 6c50dfe2-646c-4117-b977-b3855939271b*/
+#define BT_UUID_PMIC_CTRL_VAL BT_UUID_128_ENCODE(0x6c50dfe2, 0x646c, 0x4117, 0xb977, 0xb3855939271b)
+#define BT_UUID_PMIC_CTRL     BT_UUID_DECLARE_128(BT_UUID_PMIC_CTRL_VAL)
+
+#define NOTIFY_INTERVAL 500
+
+static bool notify_enabled;
+
+/* The current connection (one reference held), or NULL. Set by the BT
+ * callbacks; read by the state and data threads under conn_lock. */
+static struct bt_conn *cur_conn;
+static struct k_spinlock conn_lock;
+
+/* Given when the phone enables notifications; reset on each connection. */
+static K_SEM_DEFINE(subscribed_sem, 0, 1);
+
+/* Set while PAIRING wants to advertise (used to restart advertising after a
+ * failed connection attempt). */
+static atomic_t adv_wanted = ATOMIC_INIT(0);
+
+struct pack_ctx {
+    uint8_t pkt[244];
+    uint16_t len;
+    uint16_t max;
+};
+
+static const struct bt_data test_data[] = {
+    BT_DATA_BYTES(BT_DATA_FLAGS, BT_LE_AD_GENERAL | BT_LE_AD_NO_BREDR),
+    BT_DATA(BT_DATA_NAME_COMPLETE, CONFIG_BT_DEVICE_NAME, sizeof(CONFIG_BT_DEVICE_NAME) - 1),
+};
+
+static __maybe_unused ssize_t read_pmic(struct bt_conn *conn, const struct bt_gatt_attr *attr,
+                         void *buf, uint16_t len, uint16_t offset)
+{
+    return bt_gatt_attr_read(conn, attr, buf, len, offset, &test_data, sizeof(test_data));
+}
+
+K_MSGQ_DEFINE(cmd_q, sizeof(uint8_t), 4, 1);
+
+static ssize_t ctrl_write(struct bt_conn *conn, const struct bt_gatt_attr *attr,
+                          const void *buf, uint16_t len, uint16_t offset, uint8_t flags)
+{
+    k_msgq_put(&cmd_q, buf, K_NO_WAIT);
+    return len;
+}
+
+static void data_ccc_changed(const struct bt_gatt_attr *attr, uint16_t value){
+    printk("enable notfications \n");
+    notify_enabled = (value == BT_GATT_CCC_NOTIFY);
+    if (notify_enabled) {
+        k_sem_give(&subscribed_sem);
+    }
+}
+
+BT_GATT_SERVICE_DEFINE(
+    pmic_service, BT_GATT_PRIMARY_SERVICE(BT_UUID_PMIC_SVC),
+
+    //notify from device to phone
+    BT_GATT_CHARACTERISTIC(BT_UUID_PMIC_CHAR,
+                           BT_GATT_CHRC_NOTIFY,
+                           BT_GATT_PERM_NONE,
+                           NULL, NULL, NULL),
+    BT_GATT_CCC(data_ccc_changed, BT_GATT_PERM_READ | BT_GATT_PERM_WRITE),
+
+    //phone to device
+    BT_GATT_CHARACTERISTIC(BT_UUID_PMIC_CTRL,
+                           BT_GATT_CHRC_WRITE,
+                           BT_GATT_PERM_WRITE,
+                           NULL, ctrl_write, NULL),
+);
+
+/* Runs in BT callbacks: only post, never transition. */
+static void ble_post(system_event_t evt)
+{
+    if (k_msgq_put(&event_queue, &evt, K_NO_WAIT) != 0) {
+        printk("BLE: queue full, dropped event %d\n", evt);
+    }
+}
+
+static void adv_restart(struct k_work *work)
+{
+    if (!atomic_get(&adv_wanted)) {
+        return;
+    }
+
+    int err = bt_le_adv_start(BT_LE_ADV_CONN_FAST_1, test_data, ARRAY_SIZE(test_data), NULL, 0);
+    if (err) {
+        printk("Advertising failed to restart (err %d) \n", err);
+    } else {
+        printk("Advertising restarted \n");
+    }
+}
+
+static K_WORK_DEFINE(adv_work, adv_restart);
+
+static void connected(struct bt_conn *conn, uint8_t err)
+{
+    if (err) {
+        printk("Connection failed (err %u)\n", err);
+        k_work_submit(&adv_work);   /* keep advertising while PAIRING */
+        return;
+    }
+
+    printk("Connected\n");
+
+    k_spinlock_key_t key = k_spin_lock(&conn_lock);
+    if (cur_conn == NULL) {
+        cur_conn = bt_conn_ref(conn);
+    }
+    k_spin_unlock(&conn_lock, key);
+
+    notify_enabled = false;
+    k_sem_reset(&subscribed_sem);
+    ble_post(EVT_BLE_CONNECTED);
+}
+
+static void disconnected(struct bt_conn *conn, uint8_t reason)
+{
+    printk("Disconnected (reason %u)\n", reason);
+
+    struct bt_conn *old = NULL;
+    k_spinlock_key_t key = k_spin_lock(&conn_lock);
+    if (cur_conn == conn) {
+        old = cur_conn;
+        cur_conn = NULL;
+    }
+    k_spin_unlock(&conn_lock, key);
+
+    if (old != NULL) {
+        bt_conn_unref(old);
+    }
+    notify_enabled = false;
+    ble_post(EVT_BLE_DISCONNECTED);
+}
+
+static void recycled(void)
+{
+    printk("Recycled\n");
+}
+
+BT_CONN_CB_DEFINE(conn_callbacks) = {
+    .connected = connected,
+    .disconnected = disconnected,
+    .recycled = recycled,
+};
+
+/* A new reference to the current connection (caller unrefs), or NULL. */
+static struct bt_conn *conn_get(void)
+{
+    struct bt_conn *conn = NULL;
+    k_spinlock_key_t key = k_spin_lock(&conn_lock);
+    if (cur_conn != NULL) {
+        conn = bt_conn_ref(cur_conn);
+    }
+    k_spin_unlock(&conn_lock, key);
+    return conn;
+}
+
+int ble_wait_for_command(uint8_t *cmd, k_timeout_t timeout){
+    return k_msgq_get(&cmd_q, cmd, timeout);
+}
+
+int ble_wait_subscribed(k_timeout_t timeout)
+{
+    if (notify_enabled) {
+        return 0;
+    }
+    return (k_sem_take(&subscribed_sem, timeout) == 0) ? 0 : -EAGAIN;
+}
+
+int ble_init(void)
+{
+    printk("Starting BLE \n");
+
+    int err = bt_enable(NULL);
+
+    if (err) {
+        printk("BLE init failed (err %d) \n", err);
+        return err;
+    }
+
+    printk("BLE initalized \n");
+    return 0;
+}
+
+int ble_adv_start(void)
+{
+    atomic_set(&adv_wanted, 1);
+
+    int err = bt_le_adv_start(BT_LE_ADV_CONN_FAST_1, test_data, ARRAY_SIZE(test_data), NULL, 0);
+    if (err) {
+        printk("Advertising failed to start (err %d) \n", err);
+        return err;
+    }
+
+    printk("Advertising started \n");
+    return 0;
+}
+
+void ble_adv_stop(void)
+{
+    atomic_set(&adv_wanted, 0);
+    (void)bt_le_adv_stop();
+}
+
+void ble_disconnect(void)
+{
+    struct bt_conn *conn = conn_get();
+
+    if (conn != NULL) {
+        (void)bt_conn_disconnect(conn, BT_HCI_ERR_REMOTE_USER_TERM_CONN);
+        bt_conn_unref(conn);
+    }
+}
+
+int send_storage_data(void) {
+    struct fcb_entry loc = {0};
+    uint8_t buf[32];
+    uint16_t len;
+    int err = 0;
+    int count = 0;
+    struct bt_conn *conn = conn_get();
+
+    if (conn == NULL) {
+        printk("BLE: no connection, nothing sent \n");
+        return -ENOTCONN;
+    }
+
+    while (err == 0 && storage_read_next(&loc, buf, sizeof(buf), &len) == 0){
+        /* Only the AFE thread writes records (struct afe_record). */
+        struct afe_record r;
+        char str[64];
+        int message;
+
+        if (len != sizeof(r)) {
+            continue;
+        }
+
+        memcpy(&r, buf, sizeof(r));
+        message = snprintk(str, sizeof(str), "t=%u i=%d",
+                     r.timestamp_ms, r.current_na);
+        do{
+            err = bt_gatt_notify(conn, &pmic_service.attrs[1], str, message);
+            if (err == -ENOMEM) {
+                k_sleep(K_MSEC(10));
+            }
+        } while (err == -ENOMEM);
+
+        if (err == 0) {
+            count++;
+        }
+    }
+
+    bt_conn_unref(conn);
+    printk("sent %d records (err %d) \n", count, err);
+    return err;
+}

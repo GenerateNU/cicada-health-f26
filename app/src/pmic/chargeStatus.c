@@ -66,10 +66,10 @@ static float v_filtered = -1.0f;
 static int batt_level = -1;
 
 /**
- * Read one sample from the nPM1304 charger - battery voltage (V), temperature
- * (deg C), average current (A) 
+ * Read one sample from the nPM1304 charger - battery voltage (V), average
+ * current (A)
  */
-static int read_charger(float *v, float *i, float *t, int32_t *status)
+static int read_charger(float *v, float *i, int32_t *status)
 {
 	struct sensor_value val;
 	int ret;
@@ -84,12 +84,6 @@ static int read_charger(float *v, float *i, float *t, int32_t *status)
 		return ret;
 	}
 	*v = sensor_value_to_float(&val);
-
-	ret = sensor_channel_get(charger, SENSOR_CHAN_GAUGE_TEMP, &val);
-	if (ret < 0) {
-		return ret;
-	}
-	*t = sensor_value_to_float(&val);
 
 	ret = sensor_channel_get(charger, SENSOR_CHAN_GAUGE_AVG_CURRENT, &val);
 	if (ret < 0) {
@@ -268,7 +262,7 @@ int pmic_battery_update(struct pmic_battery_status *out)
 	int32_t status;
 	int ret;
 
-	ret = read_charger(&out->voltage, &out->current, &out->temp, &status);
+	ret = read_charger(&out->voltage, &out->current, &status);
 	if (ret < 0) {
 		return ret;
 	}

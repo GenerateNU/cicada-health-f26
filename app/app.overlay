@@ -71,6 +71,7 @@
 /*------------- For AFE - AD5941 -------------------- */
 &spi1 {
     status = "okay";
+    compatible = "nordic,nrf-spi";
     pinctrl-0 = <&spim1_default>;
     pinctrl-1 = <&spim1_sleep>;
     pinctrl-names = "default", "sleep";
@@ -133,4 +134,8 @@
     pinctrl-0 = <&uart0_default>;
     pinctrl-1 = <&uart0_sleep>;
     pinctrl-names = "default", "sleep";
+};
+
+&uicr {
+    nfct-pins-as-gpios;
 };

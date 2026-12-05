@@ -1,11 +1,53 @@
 #include "states.h"
 #include "error.h"
 #include "uart.h"
+#include "afe.h"
+#include "ble.h"
 #include <zephyr/kernel.h>
+
+/* How long PAIRING advertises before giving up -> ERROR_BLE_CONNECTION. */
+#define PAIRING_TIMEOUT_S  300
+
+/* How long PREP waits for sensor contact before giving up -> IDLE (AFE off).
+ * Not an error: the device just waits in IDLE until it is docked again. */
+#define PREP_TIMEOUT_S     (10 * 60)
 
 /* Only reachable through the functions below, which hold sm_mutex.
  * k_mutex is recursive, so a locked function can call another one. */
 K_MUTEX_DEFINE(sm_mutex);
+
+static void post_sm_event(system_event_t evt)
+{
+    if (k_msgq_put(&event_queue, &evt, K_NO_WAIT) != 0) {
+        printk("SM: queue full, dropped event %d\n", evt);
+    }
+}
+
+/* Runs in ISR context: only post. Started by pairing_entry(), stopped by
+ * pairing_exit() on every transition out of PAIRING. */
+static void pairing_timer_expired(struct k_timer *timer)
+{
+    ARG_UNUSED(timer);
+    post_sm_event(EVT_PAIRING_TIMEOUT);
+}
+
+K_TIMER_DEFINE(pairing_timer, pairing_timer_expired, NULL);
+
+/* Runs in ISR context: only post. Started by prep_entry(), stopped by
+ * prep_exit() on every transition out of PREP. */
+static void prep_timer_expired(struct k_timer *timer)
+{
+    ARG_UNUSED(timer);
+    post_sm_event(EVT_PREP_TIMEOUT);
+}
+
+K_TIMER_DEFINE(prep_timer, prep_timer_expired, NULL);
+
+static void data_request(enum data_job job)
+{
+    atomic_set(&data_job, job);
+    k_sem_give(&data_job_sem);
+}
 
 static sm_ctx_t g_sm = {
     .current            = STATE_IDLE,
@@ -58,6 +100,12 @@ void sm_transition(system_state_t new_state)
 
     if (g_sm.current == STATE_CHARGING) {
         charging_exit();
+    } else if (g_sm.current == STATE_PREP) {
+        prep_exit();
+    } else if (g_sm.current == STATE_PAIRING) {
+        pairing_exit(new_state);
+    } else if (g_sm.current == STATE_CONNECTED) {
+        connected_exit();
     } else if (g_sm.current == STATE_ERROR) {
         error_exit();
     }
@@ -163,11 +211,13 @@ void sm_clear_error(void)
 void idle_entry(void)
 {
     printk("Entering IDLE \n");
+    afe_set_mode(AFE_MODE_OFF);
 }
 
 void charging_entry(void)
 {
     printk("Entering CHARGING \n");
+    afe_set_mode(AFE_MODE_OFF);
     /* Start battery reporting in the UART thread. */
     atomic_set(&batt_report_active, 1);
     k_sem_give(&batt_report_sem);
@@ -185,37 +235,75 @@ void error_exit(void)
      * (lock-free, never blocks). */
     printk("Leaving ERROR - clearing code %d \n", g_sm.error_code);
     g_sm.error_code = ERROR_NONE;
-    case_link_update_error(ERR_PMIC | ERR_AFE | ERR_BLE, false);
+    case_link_update_error(ERR_PMIC | ERR_AFE | ERR_BLE | ERR_FLASH, false);
 }
 
+/* AFE: entry functions only call afe_set_mode() (never blocks). */
 void prep_entry(void)
 {
     printk("Entering PREP \n");
+    afe_set_mode(AFE_MODE_PREP);
+    k_timer_start(&prep_timer, K_SECONDS(PREP_TIMEOUT_S), K_NO_WAIT);
+}
+
+void prep_exit(void)
+{
+    k_timer_stop(&prep_timer);
 }
 
 void collect_entry(void)
 {
     printk("Entering COLLECT \n");
+    afe_set_mode(AFE_MODE_COLLECT);
 }
 
 void pairing_entry(void)
 {
     printk("Entering PAIRING \n");
+    afe_set_mode(AFE_MODE_OFF);
+
+    k_timer_start(&pairing_timer, K_SECONDS(PAIRING_TIMEOUT_S), K_NO_WAIT);
+    if (ble_adv_start() != 0) {
+        /* Can't advertise: fail now instead of waiting out the timer. */
+        post_sm_event(EVT_PAIRING_TIMEOUT);
+    }
+}
+
+void pairing_exit(system_state_t next)
+{
+    k_timer_stop(&pairing_timer);
+    ble_adv_stop();
+    /* A connection that came up after we gave up is not wanted. */
+    if (next != STATE_CONNECTED) {
+        ble_disconnect();
+    }
 }
 
 void connected_entry(void)
 {
     printk("Entering CONNECTED \n");
+    afe_set_mode(AFE_MODE_OFF);
+    data_request(DATA_JOB_TRANSFER);
+}
+
+void connected_exit(void)
+{
+    /* Transfer finished or failed: drop the link. The EVT_BLE_DISCONNECTED
+     * this causes arrives in DONE / ERROR and is ignored there. */
+    ble_disconnect();
 }
 
 void done_entry(void)
 {
     printk("Entering DONE \n");
+    afe_set_mode(AFE_MODE_OFF);
+    data_request(DATA_JOB_CLEAR);
 }
 
 void error_entry(void)
 {
     printk("Entering ERROR - code: %d \n", g_sm.error_code);
+    afe_set_mode(AFE_MODE_OFF);
 
     /* Report to the case. Best effort: lock-free, never blocks; the UART
      * thread sends it only if docked. */
@@ -223,6 +311,7 @@ void error_entry(void)
         case ERROR_OVERCHARGING:    case_link_update_error(ERR_PMIC, true); break;
         case ERROR_AFE_INIT:        case_link_update_error(ERR_AFE, true);  break;
         case ERROR_BLE_CONNECTION:  case_link_update_error(ERR_BLE, true);  break;
+        case ERROR_FLASH:           case_link_update_error(ERR_FLASH, true); break;
         default:                    break;
     }
 
@@ -230,6 +319,7 @@ void error_entry(void)
         case ERROR_OVERCHARGING:    overcharging_error();   break;
         case ERROR_AFE_INIT:        afe_error();            break;
         case ERROR_BLE_CONNECTION:  pairing_error();        break;
+        case ERROR_FLASH:           flash_error();          break;
         default:                    break;
     }
 }

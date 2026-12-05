@@ -21,6 +21,9 @@ BUILD_ASSERT(DT_PROP(BUCK1_NODE, regulator_always_on), "BUCK1 must be regulator-
 #define BUCK1_TARGET_UV DT_PROP(BUCK1_NODE, regulator_init_microvolt)
 #define LDO1_TARGET_UV  DT_PROP(LDO1_NODE, regulator_init_microvolt)
 
+/* Time LDO1 gets to settle after regulator_enable(), before the AD5941. */
+#define LDO1_SETTLE_MS  10
+
 /*
  * Check that a rail's driver initialized and that its programmed output
  * voltage reads back as expected. regulator_get_voltage() reports the
@@ -102,12 +105,39 @@ int pmic_rails_init(void)
 	}
 
 	/* 4. Let the rail settle before anyone touches the AD5941. */
-	k_msleep(10);
-	printk("LDO1: enabled, waited 10 ms to settle (output voltage unmeasured) \n");
+	k_msleep(LDO1_SETTLE_MS);
+	printk("LDO1: enabled, waited %d ms to settle (output voltage unmeasured) \n",
+	       LDO1_SETTLE_MS);
 
 	/* LDO1 is intentionally never disabled afterwards, even while the
 	 * AD5941 hibernates.
 	 */
+	return 0;
+}
+
+int pmic_ldo1_ensure_on(void)
+{
+	const struct device *const ldo1 = DEVICE_DT_GET(LDO1_NODE);
+	int ret;
+
+	if (!device_is_ready(ldo1)) {
+		printk("LDO1: regulator device not ready \n");
+		return -ENODEV;
+	}
+
+	if (regulator_is_enabled(ldo1)) {
+		return 0;
+	}
+
+	printk("LDO1: off, enabling \n");
+	ret = regulator_enable(ldo1);
+	if (ret < 0) {
+		printk("LDO1: regulator_enable() failed (%d) \n", ret);
+		return ret;
+	}
+
+	k_msleep(LDO1_SETTLE_MS);
+	printk("LDO1: enabled, waited %d ms to settle \n", LDO1_SETTLE_MS);
 	return 0;
 }
 

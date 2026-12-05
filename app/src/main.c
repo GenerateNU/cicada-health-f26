@@ -1,6 +1,8 @@
 // #include <stdio.h>
 #include <zephyr/kernel.h>
 #include <zephyr/sys/atomic.h>
+#include <zephyr/device.h>
+#include <zephyr/task_wdt/task_wdt.h>
 #include "states.h"
 #include "error.h"
 #include "pmic_rails.h"
@@ -8,6 +10,9 @@
 #include "chargeStatus.h"
 #include "chargeFault.h"
 #include "uart.h"
+#include "afe.h"
+#include "storage.h"
+#include "ble.h"
 
 /* Set any of these to 1 to exercise an error path */
 #ifndef SIMULATE_AFE_FAIL
@@ -16,11 +21,11 @@
 #ifndef SIMULATE_PAIRING_FAIL
 #define SIMULATE_PAIRING_FAIL 0
 #endif
-
+#define SKIP_CHARGING 1
 
 #define STATE_STACK_SIZE    2048
 #define STATE_PRIORITY      4
-#define AFE_STACK_SIZE  2048
+#define AFE_STACK_SIZE  3072   /* ADI functions put large structs on the stack */
 #define AFE_PRIORITY    5
 #define DATA_STACK_SIZE    4096
 #define DATA_PRIORITY      3
@@ -34,11 +39,15 @@
 #define ERROR_HOLD_S  180
 
 /******** State machine event queue ********/
-K_MSGQ_DEFINE(event_queue, sizeof(system_event_t), 8, 4);
+K_MSGQ_DEFINE(event_queue, sizeof(system_event_t), 16, 4);
 
 /******** Battery reporting (CHARGING only) ********/
 K_SEM_DEFINE(batt_report_sem, 0, 1);
 atomic_t batt_report_active = ATOMIC_INIT(0);
+
+/******** Data thread jobs (CONNECTED / DONE) ********/
+K_SEM_DEFINE(data_job_sem, 0, 1);
+atomic_t data_job = ATOMIC_INIT(DATA_JOB_NONE);
 
 /******** Thread Config *******/
 K_THREAD_STACK_DEFINE(state_stack,   STATE_STACK_SIZE);
@@ -82,14 +91,12 @@ void state_thread(void *p1, void *p2, void *p3)
     while (1) {
         switch (sm_get_state()) {
 
-        /*
-         * IDLE and CHARGING block on the event queue (posted by the PMIC
-         * callbacks). The other states still wait 5 s, then a simulated
-         * event sets their flag, until their real threads post events.
-         */
-
         /* ── IDLE: wait to be placed in the case ── */
         case STATE_IDLE:
+            if (pmic_is_docked()) {
+                sm_transition(STATE_CHARGING);
+                break;
+            }
             k_msgq_get(&event_queue, &evt, K_FOREVER);
             if (evt == EVT_IN_CASE) {
                 sm_transition(STATE_CHARGING);
@@ -98,6 +105,10 @@ void state_thread(void *p1, void *p2, void *p3)
 
         /* ── CHARGING: wait to be removed from the case, or a fault ── */
         case STATE_CHARGING:
+        #if SKIP_CHARGING
+            k_sleep(K_SECONDS(2)); 
+            sm_transition(STATE_PREP);
+        #else
             k_msgq_get(&event_queue, &evt, K_FOREVER);
             switch (evt) {
             case EVT_REMOVED_FROM_CASE:
@@ -109,56 +120,119 @@ void state_thread(void *p1, void *p2, void *p3)
             default:
                 break;
             }
+        #endif
             break;
 
-        /* ── PREP: wait for the AFE to initialize ── */
+        /* ── PREP: AFE thread initializes and waits for sensor contact ── */
         case STATE_PREP:
-            k_msleep(5000);
             #if SIMULATE_AFE_FAIL
                 sm_raise_error(ERROR_AFE_INIT);
                 break;
             #endif
-            sm_set_flag(SM_FLAG_AFE_READY);  /* simulated */
 
-            if (sm_get_flag(SM_FLAG_AFE_READY)) {
+            k_msgq_get(&event_queue, &evt, K_FOREVER);
+            switch (evt) {
+            case EVT_AFE_READY:
+                sm_set_flag(SM_FLAG_AFE_READY);
                 sm_transition(STATE_COLLECT);
+                break;
+            case EVT_IN_CASE:
+                /* Back in the case before recording started. */
+                sm_transition(STATE_CHARGING);
+                break;
+            case EVT_PREP_TIMEOUT:
+                /* No sensor contact: not an error. IDLE turns the AFE off
+                 * and waits there until the device is docked again. */
+                printk("PREP: no contact, timed out \n");
+                sm_transition(STATE_IDLE);
+                break;
+            case EVT_AFE_ERROR:
+                sm_raise_error(ERROR_AFE_INIT);
+                break;
+            default:
+                break;
             }
             break;
 
-        /* ── COLLECT: timed collection window ── */
+        /* ── COLLECT: AFE thread stores samples until removal ── */
         case STATE_COLLECT:
-            k_msleep(5000);
-            sm_transition(STATE_PAIRING);
+            k_msgq_get(&event_queue, &evt, K_FOREVER);
+            switch (evt) {
+            case EVT_DEVICE_REMOVED:
+                break;
+            case EVT_IN_CASE:
+                sm_set_flag(SM_FLAG_DEVICE_REMOVED);
+                sm_transition(STATE_PAIRING);
+                break;
+            case EVT_AFE_ERROR:
+                sm_raise_error(ERROR_AFE_INIT);
+                break;
+            case EVT_FLASH_ERROR:
+                sm_raise_error(ERROR_FLASH);
+                break;
+            default:
+                break;
+            }
             break;
 
-        /* ── PAIRING: wait for a BLE connection ── */
+        /* ── PAIRING: advertise until a phone connects or the timer runs out ── */
         case STATE_PAIRING:
-            k_msleep(5000);
             #if SIMULATE_PAIRING_FAIL
                 sm_raise_error(ERROR_BLE_CONNECTION);
                 break;
             #endif
-            sm_set_flag(SM_FLAG_BLE_CONNECTED);  /* simulated */
 
-            if (sm_get_flag(SM_FLAG_BLE_CONNECTED)) {
+            k_msgq_get(&event_queue, &evt, K_FOREVER);
+            switch (evt) {
+            case EVT_BLE_CONNECTED:
+                sm_set_flag(SM_FLAG_BLE_CONNECTED);
                 sm_transition(STATE_CONNECTED);
+                break;
+            case EVT_PAIRING_TIMEOUT:
+                sm_raise_error(ERROR_BLE_CONNECTION);
+                break;
+            case EVT_IN_CASE:
+            case EVT_REMOVED_FROM_CASE:
+            default:
+                break;
             }
             break;
 
-        /* ── CONNECTED: wait for the data transfer to finish ── */
+        /* ── CONNECTED: data thread sends the stored records ── */
         case STATE_CONNECTED:
-            k_msleep(5000);
-            sm_set_flag(SM_FLAG_DATA_TRANSFERRED);  /* simulated */
-
-            if (sm_get_flag(SM_FLAG_DATA_TRANSFERRED)) {
+            k_msgq_get(&event_queue, &evt, K_FOREVER);
+            switch (evt) {
+            case EVT_TRANSFER_COMPLETE:
+                sm_set_flag(SM_FLAG_DATA_TRANSFERRED);
                 sm_transition(STATE_DONE);
+                break;
+            case EVT_BLE_DISCONNECTED:
+            case EVT_TRANSFER_ERROR:
+                sm_raise_error(ERROR_BLE_CONNECTION);
+                break;
+            case EVT_IN_CASE:
+            case EVT_REMOVED_FROM_CASE:
+            default:
+                break;
             }
             break;
 
-        /* ── DONE ── */
+        /* ── DONE: data thread clears storage, then back to IDLE ── */
         case STATE_DONE:
-            k_msleep(5000);
-            sm_transition(STATE_IDLE);
+            k_msgq_get(&event_queue, &evt, K_FOREVER);
+            switch (evt) {
+            case EVT_DATA_CLEARED:
+                sm_transition(STATE_IDLE);
+                break;
+            case EVT_DATA_CLEAR_FAILED:
+                sm_raise_error(ERROR_FLASH);
+                break;
+            case EVT_BLE_DISCONNECTED:  /* late: we dropped the link on exit */
+            case EVT_IN_CASE:
+            case EVT_REMOVED_FROM_CASE:
+            default:
+                break;
+            }
             break;
 
         /* ── ERROR: hold for ERROR_HOLD_S, then go back to IDLE ── */
@@ -166,20 +240,15 @@ void state_thread(void *p1, void *p2, void *p3)
             int64_t until = k_uptime_get() + (int64_t)ERROR_HOLD_S * MSEC_PER_SEC;
             int64_t left;
 
-            /* Keep reading events so the queue doesn't fill up. */
             while ((left = until - k_uptime_get()) > 0) {
                 if (k_msgq_get(&event_queue, &evt, K_MSEC(left)) == 0 &&
                     evt == EVT_IN_CASE) {
-                    /* Docked again: wake the UART thread so an error code
-                     * that was raised while undocked gets sent now. */
                     k_sem_give(&batt_report_sem);
                 }
             }
 
             sm_transition(STATE_IDLE);
 
-            /* The EVT_IN_CASE (if any) was consumed above. If still docked,
-             * re-post it so IDLE goes on to CHARGING as usual. */
             if (pmic_is_docked()) {
                 post_event(EVT_IN_CASE);
             }
@@ -196,23 +265,43 @@ void state_thread(void *p1, void *p2, void *p3)
     }
 }
 
-void afe_thread(void *p1, void *p2, void *p3)
-{
-    ARG_UNUSED(p1); ARG_UNUSED(p2); ARG_UNUSED(p3);
-    printk("AFE thread started\n");
-
-    while (1) {
-        k_sleep(K_FOREVER);
-    }
-}
-
 void data_thread(void *p1, void *p2, void *p3)
 {
     ARG_UNUSED(p1); ARG_UNUSED(p2); ARG_UNUSED(p3);
     printk("Data thread started\n");
 
     while (1) {
-        k_sleep(K_FOREVER);
+        k_sem_take(&data_job_sem, K_FOREVER);
+
+        switch ((enum data_job)atomic_set(&data_job, DATA_JOB_NONE)) {
+        case DATA_JOB_TRANSFER:
+            /* Notifications go nowhere until the phone subscribes. Give up
+             * quietly if we leave CONNECTED first (disconnect -> ERROR). */
+            while (ble_wait_subscribed(K_MSEC(500)) != 0) {
+                if (sm_get_state() != STATE_CONNECTED) {
+                    break;
+                }
+            }
+            if (sm_get_state() != STATE_CONNECTED) {
+                break;
+            }
+            post_event(send_storage_data() == 0 ? EVT_TRANSFER_COMPLETE
+                                                : EVT_TRANSFER_ERROR);
+            break;
+
+        case DATA_JOB_CLEAR: {
+            int rc = storage_clear();
+
+            if (rc != 0) {
+                printk("Storage: clear failed (%d)\n", rc);
+            }
+            post_event(rc == 0 ? EVT_DATA_CLEARED : EVT_DATA_CLEAR_FAILED);
+            break;
+        }
+
+        default:
+            break;
+        }
     }
 }
 
@@ -234,25 +323,13 @@ static enum charge_state case_charge_state(enum pmic_charge_state state)
     }
 }
 
-/* Put the battery status into the case link frame (0/25/50/75/100 -> 0..4). */
+/* Put the battery status into the case */
 static void uart_send_status(enum pmic_batt_level level, enum pmic_charge_state state)
 {
     case_link_update_battery((enum batt_level)((int)level / 25));
     case_link_update_charge(case_charge_state(state));
 }
 
-/*
- * The only thread that touches the UART (through case_link_flush()).
- *
- * Battery reporting: all chargeStatus calls after init happen here only
- * (the module keeps unlocked static state). It runs only while
- * batt_report_active is set (CHARGING): once on entry, then every
- * BATT_REPORT_PERIOD_S.
- *
- * Otherwise the thread blocks with K_FOREVER on batt_report_sem, which is
- * given by charging_entry() and by every case link status change (e.g. the
- * error code from error_entry()).
- */
 void uart_thread(void *p1, void *p2, void *p3)
 {
     ARG_UNUSED(p1); ARG_UNUSED(p2); ARG_UNUSED(p3);
@@ -326,8 +403,6 @@ int main(void)
 
     sm_init(boot_error);
 
-    /* event_queue is statically defined, so it exists already. Init posts
-     * the starting dock state once (EVT_IN_CASE if booted in the case). */
     ret = pmic_dock_detect_init(on_dock_change);
     if (ret < 0) {
         printk("PMIC: dock detect init failed (%d)\n", ret);
@@ -336,6 +411,27 @@ int main(void)
     ret = pmic_fault_detect_init(on_charger_error);
     if (ret < 0) {
         printk("PMIC: fault detect init failed (%d)\n", ret);
+    }
+
+    ret = storage_init();
+    if (ret < 0) {
+        printk("Storage: init failed (%d)\n", ret);
+    }
+
+    ret = ble_init();
+    if (ret < 0) {
+        printk("BLE: init failed (%d)\n", ret);
+    }
+    
+    const struct device *hw_wdt = DEVICE_DT_GET_OR_NULL(DT_NODELABEL(wdt0));
+
+    if (hw_wdt == NULL || !device_is_ready(hw_wdt)) {
+        printk("WDT: hardware watchdog not ready, no fallback\n");
+        hw_wdt = NULL;
+    }
+    ret = task_wdt_init(hw_wdt);
+    if (ret != 0) {
+        printk("WDT: task_wdt_init failed (%d)\n", ret);
     }
 
     printk("creating state thread \n");

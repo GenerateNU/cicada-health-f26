@@ -13,8 +13,7 @@
  * CHARGER FAULT DETECTION
  *
  * Only NPM13XX_EVENT_CHG_ERROR is used: it is the only fault event the
- * Zephyr nPM13xx MFD driver exposes. The driver has no battery-thermal
- * (NTC hot/cold, die temperature) event, so overheating is NOT detected here.
+ * Zephyr nPM13xx MFD driver exposes.
  **/
 
 #define PMIC_NODE DT_NODELABEL(npm1304)

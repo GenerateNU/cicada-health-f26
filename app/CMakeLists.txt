@@ -17,14 +17,27 @@ target_sources(app PRIVATE
     src/pmic/pmic_rails.c
     src/pmic/chargeFault.c
     src/uart/uart.c
+    src/afe/afe.c
+    src/afe/ad5940.c
+    src/afe/nRF52832Port.c
+    src/afe/AD5940Main.c
+    src/afe/amperometric.c
+    src/ble/storage.c
+    src/ble/ble.c
 )
 
 target_include_directories(app PRIVATE
+    src
     src/states
     src/error
     src/pmic
     src/uart
+    src/afe
+    src/ble
 )
+
+# ADI AD5940 library: select the AD5940/AD5941 chip family.
+target_compile_definitions(app PRIVATE CHIPSEL_594X)
 
 #[[
 Example from my capstone project:

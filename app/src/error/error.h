@@ -5,5 +5,6 @@
 void overcharging_error(void);
 void afe_error(void);
 void pairing_error(void);
+void flash_error(void);
 
 #endif

@@ -20,6 +20,7 @@ typedef enum {
     ERROR_OVERCHARGING,
     ERROR_AFE_INIT,
     ERROR_BLE_CONNECTION,
+    ERROR_FLASH,
 }   error_code_t;
 
 /*
@@ -31,6 +32,18 @@ typedef enum {
     EVT_IN_CASE = 0,          /* VBUS present: device placed in the case  */
     EVT_REMOVED_FROM_CASE,    /* VBUS gone (debounced): removed from case */
     EVT_OVERCHARGE,           /* nPM13xx NPM13XX_EVENT_CHG_ERROR          */
+    EVT_AFE_READY,            /* AFE: sensor contact detected (PREP)      */
+    EVT_DEVICE_REMOVED,       /* AFE: sensor removal detected (COLLECT)   */
+    EVT_AFE_ERROR,            /* AFE: init failed / sensor not responding -> ERROR_AFE_INIT */
+    EVT_FLASH_ERROR,          /* AFE: storage_write() failed -> ERROR_FLASH */
+    EVT_BLE_CONNECTED,        /* BLE: phone connected (PAIRING)           */
+    EVT_BLE_DISCONNECTED,     /* BLE: link dropped (CONNECTED -> ERROR)   */
+    EVT_PAIRING_TIMEOUT,      /* pairing timer expired / advertising failed */
+    EVT_TRANSFER_COMPLETE,    /* data thread: all records sent            */
+    EVT_TRANSFER_ERROR,       /* data thread: sending failed              */
+    EVT_DATA_CLEARED,         /* data thread: storage_clear() done (DONE) */
+    EVT_DATA_CLEAR_FAILED,    /* data thread: storage_clear() failed      */
+    EVT_PREP_TIMEOUT,         /* prep timer: no sensor contact -> IDLE (not an error) */
 } system_event_t;
 
 /* Defined in main.c */
@@ -42,6 +55,17 @@ extern struct k_msgq event_queue;
  * link status changes (case_link_init()). Defined in main.c. */
 extern struct k_sem batt_report_sem;
 extern atomic_t     batt_report_active;
+
+/* Data thread jobs. connected_entry() requests TRANSFER, done_entry()
+ * requests CLEAR: each sets data_job and gives data_job_sem. The data
+ * thread posts EVT_TRANSFER_* / EVT_DATA_CLEAR* when done. Defined in main.c. */
+enum data_job {
+    DATA_JOB_NONE = 0,
+    DATA_JOB_TRANSFER,
+    DATA_JOB_CLEAR,
+};
+extern struct k_sem data_job_sem;
+extern atomic_t     data_job;
 
 typedef struct {
     system_state_t current;
@@ -86,6 +110,9 @@ void error_entry(void);
 
 /*** Transition Exit Functions ***/
 void charging_exit(void);
+void prep_exit(void);
+void pairing_exit(system_state_t next);
+void connected_exit(void);
 void error_exit(void);
 
 #endif

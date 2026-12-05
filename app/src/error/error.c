@@ -15,3 +15,8 @@ void pairing_error(void)
 {
     printk("***ERROR: FAILED BLE CONNECTION*** \n");
 }
+
+void flash_error(void)
+{
+    printk("***ERROR: FLASH WRITE FAILED*** \n");
+}
