@@ -37,6 +37,8 @@
 /* Consecutive samples past a threshold before an event is posted. */
 #define SENSOR_CONSECUTIVE_SAMPLES  2
 
+K_SEM_DEFINE(afe_irq_sem, 0, 1);
+
 #if SENSOR_CONTACT_DIRECTION == SENSOR_DIR_RISING
 BUILD_ASSERT(SENSOR_REMOVED_NA < SENSOR_CONTACT_NA,
              "rising contact: SENSOR_REMOVED_NA must be below SENSOR_CONTACT_NA");
@@ -152,6 +154,11 @@ static int afe_start(void)
         return -ENODEV;
     }
 
+    {   /* TEMP bring-up probe -- remove once ADIID reads 0x4144 */
+        extern void AD5940_DebugProbe(void);
+        AD5940_DebugProbe();
+    }
+
     err = AD5940PlatformCfg();   /* ~1 s: LFOSC measurement */
     if (err != AD5940ERR_OK) {
         printk("AFE: platform cfg failed (%d)\n", err);
@@ -257,6 +264,11 @@ void afe_thread(void *p1, void *p2, void *p3)
                 afe_fail_to_off(mode);
                 continue;
             }
+#ifdef CONFIG_CICADA_PMIC_DEBUG
+            /* Bring-up: show what answers on i2c0 with LDO1 up, just
+             * before the AD5941 is initialized. */
+            i2c_scan();
+#endif
             if (afe_start() != 0) {
                 afe_fail_to_off(mode);
                 continue;

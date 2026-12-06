@@ -106,10 +106,6 @@ void state_thread(void *p1, void *p2, void *p3)
 
         /* ── IDLE: wait to be placed in the case ── */
         case STATE_IDLE:
-        #if SKIP_CHARGING
-            k_sleep(K_SECONDS(2)); 
-            sm_transition(STATE_CHARGING);
-        #else
             if (pmic_is_docked()) {
                 sm_transition(STATE_CHARGING);
                 break;
@@ -118,11 +114,14 @@ void state_thread(void *p1, void *p2, void *p3)
             if (evt == EVT_IN_CASE) {
                 sm_transition(STATE_CHARGING);
             }
-        #endif
             break;
 
         /* ── CHARGING: wait to be removed from the case, or a fault ── */
         case STATE_CHARGING:
+        #if SKIP_CHARGING
+            k_sleep(K_SECONDS(2)); 
+            sm_transition(STATE_PREP);
+        #else
             k_msgq_get(&event_queue, &evt, K_FOREVER);
             switch (evt) {
             case EVT_REMOVED_FROM_CASE:
@@ -134,6 +133,7 @@ void state_thread(void *p1, void *p2, void *p3)
             default:
                 break;
             }
+        #endif
             break;
 
         /* ── PREP: AFE thread initializes and waits for sensor contact ── */

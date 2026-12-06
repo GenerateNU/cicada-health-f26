@@ -8,7 +8,7 @@
 
 / {
     zephyr,user {
-        ad5940-cs-gpios = <&gpio0 26 GPIO_ACTIVE_LOW>;
+        ad5940-cs-gpios = <&gpio0 26 GPIO_ACTIVE_LOW>;   // 5 for to scale
         ad5940-int-gpios = <&gpio0 8 GPIO_ACTIVE_LOW>;
         ad5940-rst-gpios = <&gpio0 9 GPIO_ACTIVE_LOW>;
     };
@@ -112,6 +112,7 @@
                 regulator-max-microvolt = <3000000>;
                 regulator-init-microvolt = <3000000>;
                 regulator-initial-mode = <NPM13XX_LDSW_MODE_LDO>;
+                regulator-always-on;
             };
         };
 
