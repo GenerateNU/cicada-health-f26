@@ -98,6 +98,9 @@ static void send_frame(const struct case_link_status *status)
     };
     frame[6] = crc16_ccitt(0xFF, &frame[1], 5);
 
+    printk("CASE LINK TX: %02x %02x %02x %02x %02x %02x %02x\n",
+           frame[0], frame[1], frame[2], frame[3], frame[4], frame[5], frame[6]);
+
     for (int i = 0; i < CASE_LINK_FRAME_LEN; i++) {
         uart_poll_out(uart, frame[i]);
     }

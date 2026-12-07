@@ -100,6 +100,19 @@ static bool *flag_ptr(sm_flag_t flag)
     }
 }
 
+/* The case link reports status in every state except PREP and COLLECT
+ * (the retainer is being worn then). The UART thread still sends only
+ * while docked. */
+static void update_case_reporting(system_state_t state)
+{
+    bool active = (state != STATE_PREP && state != STATE_COLLECT);
+
+    atomic_set(&batt_report_active, active ? 1 : 0);
+    if (active) {
+        k_sem_give(&batt_report_sem);
+    }
+}
+
 void sm_transition(system_state_t new_state)
 {
     k_mutex_lock(&sm_mutex, K_FOREVER);
@@ -131,6 +144,8 @@ void sm_transition(system_state_t new_state)
     g_sm.ble_connected     = false;
     g_sm.data_transferred  = false;
 
+    update_case_reporting(new_state);
+
     switch (new_state) {
         case STATE_IDLE:        idle_entry();       break;
         case STATE_CHARGING:    charging_entry();   break;
@@ -159,6 +174,7 @@ void sm_init(error_code_t boot_error)
     g_sm.error_code = boot_error;
 
     printk("State machine intialized. Current state: %s \n", get_state_name(g_sm.current));
+    update_case_reporting(g_sm.current);
     if (g_sm.current == STATE_ERROR) {
         error_entry();
     } else {
@@ -249,15 +265,11 @@ void charging_entry(void)
 {
     printk("Entering CHARGING \n");
     afe_set_mode(AFE_MODE_OFF);
-    /* Start battery reporting in the UART thread. */
-    atomic_set(&batt_report_active, 1);
-    k_sem_give(&batt_report_sem);
 }
 
 void charging_exit(void)
 {
-    /* Stop battery reporting; the UART thread sees this on its next loop. */
-    atomic_set(&batt_report_active, 0);
+    /* Case reporting is handled by update_case_reporting(). */
 }
 
 void error_exit(void)

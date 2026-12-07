@@ -49,10 +49,10 @@ typedef enum {
 /* Defined in main.c */
 extern struct k_msgq event_queue;
 
-/* Battery reporting (UART thread) is active only while in CHARGING.
- * charging_entry() sets the flag and gives the semaphore; charging_exit()
- * clears the flag. The semaphore is also the UART thread's wake for case
- * link status changes (case_link_init()). Defined in main.c. */
+/* Case reporting (UART thread) is active in every state except PREP and
+ * COLLECT. sm_transition() / sm_init() set or clear the flag and give the
+ * semaphore. The semaphore is also the UART thread's wake for case link
+ * status changes (case_link_init()) and for docking. Defined in main.c. */
 extern struct k_sem batt_report_sem;
 extern atomic_t     batt_report_active;
 

@@ -36,7 +36,7 @@
 #define UART_STACK_SIZE  2048
 #define UART_PRIORITY    6
 
-/* How often the UART thread reports the battery while in CHARGING. */
+/* How often the UART thread reports to the case (every state but PREP/COLLECT). */
 #define BATT_REPORT_PERIOD_S  30
 
 /* How long the device stays in ERROR before returning to IDLE. */
@@ -45,7 +45,7 @@
 /******** State machine event queue ********/
 K_MSGQ_DEFINE(event_queue, sizeof(system_event_t), 16, 4);
 
-/******** Battery reporting (CHARGING only) ********/
+/******** Case reporting (every state except PREP / COLLECT) ********/
 K_SEM_DEFINE(batt_report_sem, 0, 1);
 atomic_t batt_report_active = ATOMIC_INIT(0);
 
@@ -94,6 +94,9 @@ K_TIMER_DEFINE(test_collect_timer, test_collect_timer_expiry, NULL);
 static void on_dock_change(bool docked)
 {
     post_event(docked ? EVT_IN_CASE : EVT_REMOVED_FROM_CASE);
+    if (docked) {
+        k_sem_give(&batt_report_sem);   /* report to the case right away */
+    }
 }
 
 /* Runs in the PMIC driver / system workqueue: only post, never transition. */
@@ -164,11 +167,7 @@ void state_thread(void *p1, void *p2, void *p3)
                 sm_transition(STATE_COLLECT);
                 break;
             case EVT_IN_CASE:
-                /* Back in the case before recording started. */
-                #if !SKIP_CHARGING
-                    printk("SKIP_CHARGING: faking EVT_IN_CASE\n");
-                    sm_transition(STATE_CHARGING);
-                #endif
+                sm_transition(STATE_CHARGING);
                 break;
             case EVT_PREP_TIMEOUT:
                 /* No sensor contact: not an error. IDLE turns the AFE off
