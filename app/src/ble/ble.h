@@ -13,9 +13,15 @@
 /* bt_enable() only; advertising starts in PAIRING (ble_adv_start()). */
 int ble_init(void);
 
-/* Connectable advertising on/off. Called from pairing_entry() / pairing_exit(). */
+/* Connectable advertising on/off. Called from pairing_entry() / pairing_exit().
+ * If the previous connection has not been recycled yet, ble_adv_start()
+ * returns 0 and advertising starts from a work item once it is; if it then
+ * fails, EVT_PAIRING_TIMEOUT is posted. */
 int  ble_adv_start(void);
 void ble_adv_stop(void);
+
+/* HCI reason of the last disconnect (for logging). */
+uint8_t ble_last_disconnect_reason(void);
 
 /* Drop the current connection, if any. Never waits for the disconnect. */
 void ble_disconnect(void);

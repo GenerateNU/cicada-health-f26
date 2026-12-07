@@ -37,6 +37,18 @@ static K_SEM_DEFINE(subscribed_sem, 0, 1);
  * failed connection attempt). */
 static atomic_t adv_wanted = ATOMIC_INIT(0);
 
+/* Set from disconnected() until recycled(): the old connection object is not
+ * free yet, so bt_le_adv_start() may fail (-ENOMEM / -ECONNREFUSED). */
+static atomic_t awaiting_recycle = ATOMIC_INIT(0);
+
+/* Set when ble_adv_start() was called while awaiting_recycle: advertising is
+ * started from adv_deferred_work once the connection is recycled. Whoever
+ * clears it (atomic_cas 1 -> 0) starts advertising. */
+static atomic_t adv_pending = ATOMIC_INIT(0);
+
+/* HCI reason of the last disconnect, for logging (ble_last_disconnect_reason()). */
+static atomic_t last_disconnect_reason = ATOMIC_INIT(0);
+
 struct pack_ctx {
     uint8_t pkt[244];
     uint16_t len;
@@ -112,6 +124,27 @@ static void adv_restart(struct k_work *work)
 
 static K_WORK_DEFINE(adv_work, adv_restart);
 
+/* Start advertising that ble_adv_start() put off until the old connection
+ * was recycled. On failure, post the same error pairing_entry() would. */
+static void adv_deferred_start(struct k_work *work)
+{
+    ARG_UNUSED(work);
+
+    if (!atomic_get(&adv_wanted)) {
+        return;     /* PAIRING was left in the meantime */
+    }
+
+    int err = bt_le_adv_start(BT_LE_ADV_CONN_FAST_1, test_data, ARRAY_SIZE(test_data), NULL, 0);
+    if (err) {
+        printk("Advertising failed to start after recycle (err %d) \n", err);
+        ble_post(EVT_PAIRING_TIMEOUT);
+    } else {
+        printk("Advertising started (after recycle) \n");
+    }
+}
+
+static K_WORK_DEFINE(adv_deferred_work, adv_deferred_start);
+
 static void connected(struct bt_conn *conn, uint8_t err)
 {
     if (err) {
@@ -145,6 +178,10 @@ static void disconnected(struct bt_conn *conn, uint8_t reason)
     }
     k_spin_unlock(&conn_lock, key);
 
+    /* Before our unref: recycled() can follow as soon as it drops the last one. */
+    atomic_set(&awaiting_recycle, 1);
+    atomic_set(&last_disconnect_reason, reason);
+
     if (old != NULL) {
         bt_conn_unref(old);
     }
@@ -155,6 +192,11 @@ static void disconnected(struct bt_conn *conn, uint8_t reason)
 static void recycled(void)
 {
     printk("Recycled\n");
+
+    atomic_set(&awaiting_recycle, 0);
+    if (atomic_cas(&adv_pending, 1, 0)) {
+        k_work_submit(&adv_deferred_work);
+    }
 }
 
 BT_CONN_CB_DEFINE(conn_callbacks) = {
@@ -206,6 +248,18 @@ int ble_adv_start(void)
 {
     atomic_set(&adv_wanted, 1);
 
+    /* Old connection not recycled yet: let recycled() start advertising.
+     * Set adv_pending before checking awaiting_recycle so a recycled() in
+     * between still sees it; then claim it back if no recycle is due. */
+    atomic_set(&adv_pending, 1);
+    if (atomic_get(&awaiting_recycle)) {
+        printk("Advertising deferred until connection is recycled \n");
+        return 0;
+    }
+    if (!atomic_cas(&adv_pending, 1, 0)) {
+        return 0;   /* recycled() claimed it and will start advertising */
+    }
+
     int err = bt_le_adv_start(BT_LE_ADV_CONN_FAST_1, test_data, ARRAY_SIZE(test_data), NULL, 0);
     if (err) {
         printk("Advertising failed to start (err %d) \n", err);
@@ -219,7 +273,13 @@ int ble_adv_start(void)
 void ble_adv_stop(void)
 {
     atomic_set(&adv_wanted, 0);
+    atomic_set(&adv_pending, 0);
     (void)bt_le_adv_stop();
+}
+
+uint8_t ble_last_disconnect_reason(void)
+{
+    return (uint8_t)atomic_get(&last_disconnect_reason);
 }
 
 void ble_disconnect(void)

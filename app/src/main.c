@@ -23,7 +23,7 @@
 #endif
 
 /* skip stuff for testing*/
-#define SKIP_CHARGING 1
+#define SKIP_CHARGING 0
 #define SKIP_DOCK 1
 #define TEST_COLLECT_TIME_S  180
 
@@ -52,6 +52,14 @@ atomic_t batt_report_active = ATOMIC_INIT(0);
 /******** Data thread jobs (CONNECTED / DONE) ********/
 K_SEM_DEFINE(data_job_sem, 0, 1);
 atomic_t data_job = ATOMIC_INIT(DATA_JOB_NONE);
+atomic_t data_job_gen = ATOMIC_INIT(0);
+
+/* True while no newer transfer has been requested since this job started. */
+static bool transfer_current(atomic_val_t gen)
+{
+    return atomic_get(&data_job_gen) == gen &&
+           sm_get_state() == STATE_CONNECTED;
+}
 
 /******** Thread Config *******/
 K_THREAD_STACK_DEFINE(state_stack,   STATE_STACK_SIZE);
@@ -114,14 +122,21 @@ void state_thread(void *p1, void *p2, void *p3)
             if (evt == EVT_IN_CASE) {
                 sm_transition(STATE_CHARGING);
             }
+        #if SKIP_CHARGING
+            printk("SKIP_CHARGING: faking EVT_IN_CASE\n");
+            k_sleep(K_SECONDS(2)); 
+            sm_transition(STATE_PREP);
+        #endif
             break;
 
         /* ── CHARGING: wait to be removed from the case, or a fault ── */
         case STATE_CHARGING:
-        #if SKIP_CHARGING
-            k_sleep(K_SECONDS(2)); 
-            sm_transition(STATE_PREP);
-        #else
+            #if SKIP_CHARGING
+                printk("SKIP_CHARGING: leaving CHARGING\n");
+                k_sleep(K_SECONDS(2));
+                sm_transition(STATE_PREP);
+                break;
+            #endif
             k_msgq_get(&event_queue, &evt, K_FOREVER);
             switch (evt) {
             case EVT_REMOVED_FROM_CASE:
@@ -133,7 +148,6 @@ void state_thread(void *p1, void *p2, void *p3)
             default:
                 break;
             }
-        #endif
             break;
 
         /* ── PREP: AFE thread initializes and waits for sensor contact ── */
@@ -151,7 +165,10 @@ void state_thread(void *p1, void *p2, void *p3)
                 break;
             case EVT_IN_CASE:
                 /* Back in the case before recording started. */
-                sm_transition(STATE_CHARGING);
+                #if !SKIP_CHARGING
+                    printk("SKIP_CHARGING: faking EVT_IN_CASE\n");
+                    sm_transition(STATE_CHARGING);
+                #endif
                 break;
             case EVT_PREP_TIMEOUT:
                 /* No sensor contact: not an error. IDLE turns the AFE off
@@ -228,7 +245,11 @@ void state_thread(void *p1, void *p2, void *p3)
                 sm_transition(STATE_DONE);
                 break;
             case EVT_BLE_DISCONNECTED:
+                /* Advertise again; the next transfer resends everything. */
+                sm_ble_link_lost();
+                break;
             case EVT_TRANSFER_ERROR:
+                /* Not posted when the link dropped (see data_thread()). */
                 sm_raise_error(ERROR_BLE_CONNECTION);
                 break;
             case EVT_IN_CASE:
@@ -295,20 +316,38 @@ void data_thread(void *p1, void *p2, void *p3)
         k_sem_take(&data_job_sem, K_FOREVER);
 
         switch ((enum data_job)atomic_set(&data_job, DATA_JOB_NONE)) {
-        case DATA_JOB_TRANSFER:
+        case DATA_JOB_TRANSFER: {
+            /* Read after taking the job: a newer request increments it first. */
+            atomic_val_t gen = atomic_get(&data_job_gen);
+
             /* Notifications go nowhere until the phone subscribes. Give up
-             * quietly if we leave CONNECTED first (disconnect -> ERROR). */
+             * quietly if we leave CONNECTED first (disconnect -> PAIRING), or
+             * if a newer transfer was requested (quick reconnect): that job
+             * is already pending on data_job_sem and runs next. */
             while (ble_wait_subscribed(K_MSEC(500)) != 0) {
-                if (sm_get_state() != STATE_CONNECTED) {
+                if (!transfer_current(gen)) {
                     break;
                 }
             }
-            if (sm_get_state() != STATE_CONNECTED) {
+            if (!transfer_current(gen)) {
+                printk("Data: transfer job %ld dropped (stale or left CONNECTED)\n",
+                       (long)gen);
                 break;
             }
-            post_event(send_storage_data() == 0 ? EVT_TRANSFER_COMPLETE
-                                                : EVT_TRANSFER_ERROR);
+
+            int rc = send_storage_data();
+
+            if (rc == 0) {
+                post_event(EVT_TRANSFER_COMPLETE);
+            } else if (rc == -ENOTCONN || sm_get_state() != STATE_CONNECTED) {
+                /* The link dropped: EVT_BLE_DISCONNECTED handles it (it may
+                 * still be on its way, so don't rely on the state alone). */
+                printk("Data: transfer stopped, link lost (%d)\n", rc);
+            } else {
+                post_event(EVT_TRANSFER_ERROR);
+            }
             break;
+        }
 
         case DATA_JOB_CLEAR: {
             int rc = storage_clear();

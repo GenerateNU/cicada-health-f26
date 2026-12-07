@@ -8,7 +8,7 @@
 
 / {
     zephyr,user {
-        ad5940-cs-gpios = <&gpio0 26 GPIO_ACTIVE_LOW>;   // 5 for to scale
+        ad5940-cs-gpios = <&gpio0 5 GPIO_ACTIVE_LOW>;   // 5 for to scale, 26 for test
         ad5940-int-gpios = <&gpio0 8 GPIO_ACTIVE_LOW>;
         ad5940-rst-gpios = <&gpio0 9 GPIO_ACTIVE_LOW>;
     };
@@ -38,9 +38,9 @@
      /* SPI1 - AFE */
     spim1_default: spim1_default {
         group1 {
-            psels = <NRF_PSEL(SPIM_MISO, 0, 27)>,
-                    <NRF_PSEL(SPIM_MOSI, 0, 28)>,
-                    <NRF_PSEL(SPIM_SCK, 0 , 25)>;
+            psels = <NRF_PSEL(SPIM_MISO, 0, 2)>,   // 2 for to scale, 27 for test
+                    <NRF_PSEL(SPIM_MOSI, 0, 3)>,   // 3 for to scale, 28 for test
+                    <NRF_PSEL(SPIM_SCK, 0 , 4)>;   // 4 for to scale, 25 for test`
         };
     };
 

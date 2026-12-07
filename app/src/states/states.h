@@ -37,7 +37,7 @@ typedef enum {
     EVT_AFE_ERROR,            /* AFE: init failed / sensor not responding -> ERROR_AFE_INIT */
     EVT_FLASH_ERROR,          /* AFE: storage_write() failed -> ERROR_FLASH */
     EVT_BLE_CONNECTED,        /* BLE: phone connected (PAIRING)           */
-    EVT_BLE_DISCONNECTED,     /* BLE: link dropped (CONNECTED -> ERROR)   */
+    EVT_BLE_DISCONNECTED,     /* BLE: link dropped (CONNECTED -> PAIRING, ERROR after BLE_RECONNECT_MAX) */
     EVT_PAIRING_TIMEOUT,      /* pairing timer expired / advertising failed */
     EVT_TRANSFER_COMPLETE,    /* data thread: all records sent            */
     EVT_TRANSFER_ERROR,       /* data thread: sending failed              */
@@ -66,6 +66,11 @@ enum data_job {
 };
 extern struct k_sem data_job_sem;
 extern atomic_t     data_job;
+
+/* Incremented by each TRANSFER request (before data_job_sem is given). A
+ * transfer job whose generation is no longer current gives up, so an old
+ * job never runs alongside a new one after a quick reconnect. */
+extern atomic_t     data_job_gen;
 
 typedef struct {
     system_state_t current;
@@ -97,6 +102,9 @@ bool           sm_get_flag(sm_flag_t flag);
 error_code_t   sm_get_error(void);
 void           sm_raise_error(error_code_t code);   /* sets code + goes to ERROR */
 void           sm_clear_error(void);
+/* EVT_BLE_DISCONNECTED in CONNECTED: back to PAIRING (stored data kept) up to
+ * BLE_RECONNECT_MAX times per session, then ERROR_BLE_CONNECTION. */
+void           sm_ble_link_lost(void);
 
 /*** Transition Entry Functions ***/
 void idle_entry(void);

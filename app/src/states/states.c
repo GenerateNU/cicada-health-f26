@@ -12,6 +12,16 @@
  * Not an error: the device just waits in IDLE until it is docked again. */
 #define PREP_TIMEOUT_S     (10 * 60)
 
+/* How many times a lost link in CONNECTED goes back to PAIRING per recording
+ * session before it is treated as ERROR_BLE_CONNECTION. */
+#ifndef BLE_RECONNECT_MAX
+#define BLE_RECONNECT_MAX  3
+#endif
+
+/* Reconnects used in this session. Reset when PAIRING is entered from
+ * COLLECT and when CONNECTED -> DONE. Only touched under sm_mutex. */
+static uint8_t ble_reconnects;
+
 /* Only reachable through the functions below, which hold sm_mutex.
  * k_mutex is recursive, so a locked function can call another one. */
 K_MUTEX_DEFINE(sm_mutex);
@@ -45,6 +55,9 @@ K_TIMER_DEFINE(prep_timer, prep_timer_expired, NULL);
 
 static void data_request(enum data_job job)
 {
+    if (job == DATA_JOB_TRANSFER) {
+        atomic_inc(&data_job_gen);  /* makes any older transfer job stale */
+    }
     atomic_set(&data_job, job);
     k_sem_give(&data_job_sem);
 }
@@ -207,6 +220,24 @@ void sm_clear_error(void)
     k_mutex_unlock(&sm_mutex);
 }
 
+void sm_ble_link_lost(void)
+{
+    k_mutex_lock(&sm_mutex, K_FOREVER);
+    uint8_t reason = ble_last_disconnect_reason();
+
+    if (ble_reconnects < BLE_RECONNECT_MAX) {
+        ble_reconnects++;
+        printk("BLE: link lost (reason %u), reconnect attempt %u/%u\n",
+               reason, ble_reconnects, BLE_RECONNECT_MAX);
+        sm_transition(STATE_PAIRING);
+    } else {
+        printk("BLE: link lost (reason %u), no reconnects left (%u/%u)\n",
+               reason, ble_reconnects, BLE_RECONNECT_MAX);
+        sm_raise_error(ERROR_BLE_CONNECTION);
+    }
+    k_mutex_unlock(&sm_mutex);
+}
+
 /******** Transition Entry Functions ********/
 void idle_entry(void)
 {
@@ -262,6 +293,12 @@ void pairing_entry(void)
     printk("Entering PAIRING \n");
     afe_set_mode(AFE_MODE_OFF);
 
+    /* From COLLECT: a new recording session. From CONNECTED: a reconnect,
+     * counted by sm_ble_link_lost(). */
+    if (g_sm.previous == STATE_COLLECT) {
+        ble_reconnects = 0;
+    }
+
     k_timer_start(&pairing_timer, K_SECONDS(PAIRING_TIMEOUT_S), K_NO_WAIT);
     if (ble_adv_start() != 0) {
         /* Can't advertise: fail now instead of waiting out the timer. */
@@ -289,7 +326,8 @@ void connected_entry(void)
 void connected_exit(void)
 {
     /* Transfer finished or failed: drop the link. The EVT_BLE_DISCONNECTED
-     * this causes arrives in DONE / ERROR and is ignored there. */
+     * this causes arrives in DONE / ERROR and is ignored there. On a lost
+     * link (-> PAIRING) there is no connection left and this does nothing. */
     ble_disconnect();
 }
 
@@ -297,6 +335,9 @@ void done_entry(void)
 {
     printk("Entering DONE \n");
     afe_set_mode(AFE_MODE_OFF);
+    if (g_sm.previous == STATE_CONNECTED) {
+        ble_reconnects = 0;     /* transfer complete */
+    }
     data_request(DATA_JOB_CLEAR);
 }
 
