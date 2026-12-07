@@ -410,7 +410,6 @@ static enum charge_state case_charge_state(enum pmic_charge_state state)
         return CHG_CHARGING;
     case PMIC_COMPLETE:
         return CHG_FULL;
-    case PMIC_CHG_NO_BATTERY:
     default:
         return CHG_ERROR;
     }

@@ -16,7 +16,6 @@
 #define CHARGER_NODE DT_NODELABEL(npm1304_charger)
 BUILD_ASSERT(DT_NODE_HAS_STATUS_OKAY(CHARGER_NODE), "npm1304_charger missing/disabled in devicetree");
 
-#define CHG_STATUS_BATTERY_DETECTED BIT(0)
 #define CHG_STATUS_COMPLETE		 	BIT(1)
 #define CHG_STATUS_LESS			 	BIT(2)
 #define CHG_STATUS_CC				BIT(3)
@@ -105,9 +104,6 @@ static int read_charger(float *v, float *i, int32_t *status)
  */
 static enum pmic_charge_state decode_status(int32_t status)
 {
-	if (!(status & CHG_STATUS_BATTERY_DETECTED)) {
-		return PMIC_CHG_NO_BATTERY;
-	}
 	if (status & CHG_STATUS_COMPLETE) {
 		return PMIC_COMPLETE;
 	}
@@ -205,8 +201,6 @@ enum pmic_batt_level pmic_batt_level_get(const struct pmic_battery_status *s)
 const char *pmic_charge_state_str(enum pmic_charge_state s)
 {
 	switch (s) {
-	case PMIC_CHG_NO_BATTERY:
-		return "no battery";
 	case PMIC_CHG_IDLE:
 		return "not charging";
 	case PMIC_LESS:

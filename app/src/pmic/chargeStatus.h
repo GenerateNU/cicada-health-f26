@@ -3,7 +3,6 @@
 #define CICADA_CHARGE_STATUS_H_
 
 enum pmic_charge_state {
-    PMIC_CHG_NO_BATTERY,
     PMIC_CHG_IDLE,
     PMIC_LESS,
     PMIC_COMPLETE,
