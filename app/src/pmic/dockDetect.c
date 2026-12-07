@@ -27,6 +27,8 @@ BUILD_ASSERT(DT_NODE_HAS_PROP(PMIC_NODE, pmic_int_pin),
 
 #define UNDOCK_DEBOUNCE_MS 500
 
+/* Callbacks only post events; never call sm_* (see sm_mutex in states.c). */
+
 static const struct device *const pmic = DEVICE_DT_GET(PMIC_NODE);
 static const struct device *const charger = DEVICE_DT_GET(CHARGER_NODE);
 

@@ -3,6 +3,7 @@
 
 #include <stdint.h>
 #include <stddef.h>
+#include <stdbool.h>
 #include <zephyr/fs/fcb.h>
 
 struct pmic_record {
@@ -19,6 +20,8 @@ struct afe_record {
 int storage_init(void);
 int storage_write(void *data, size_t len);
 int storage_clear(void);
+/* True if any record is stored. Memory only (no flash I/O, never blocks). */
+bool storage_has_data(void);
 int storage_read(void);
 int storage_read_next(struct fcb_entry *loc, uint8_t *buf, uint16_t buf_size, uint16_t *len_out);
 int storage_log_data(void);

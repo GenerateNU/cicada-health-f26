@@ -21,6 +21,7 @@ typedef enum {
     ERROR_AFE_INIT,
     ERROR_BLE_CONNECTION,
     ERROR_FLASH,
+    ERROR_UNDOCKED,         /* removed from the case while PAIRING / CONNECTED */
 }   error_code_t;
 
 /*
@@ -38,22 +39,33 @@ typedef enum {
     EVT_FLASH_ERROR,          /* AFE: storage_write() failed -> ERROR_FLASH */
     EVT_BLE_CONNECTED,        /* BLE: phone connected (PAIRING)           */
     EVT_BLE_DISCONNECTED,     /* BLE: link dropped (CONNECTED -> PAIRING, ERROR after BLE_RECONNECT_MAX) */
-    EVT_PAIRING_TIMEOUT,      /* pairing timer expired / advertising failed */
-    EVT_TRANSFER_COMPLETE,    /* data thread: all records sent            */
+    EVT_PAIRING_TIMEOUT,      /* pairing timer expired / advertising failed (PAIRING retry, ERROR after BLE_RECONNECT_MAX) */
+    EVT_TRANSFER_COMPLETE,    /* data thread: all records sent (CONNECTED -> CHARGING) */
     EVT_TRANSFER_ERROR,       /* data thread: sending failed              */
     EVT_DATA_CLEARED,         /* data thread: storage_clear() done (DONE) */
     EVT_DATA_CLEAR_FAILED,    /* data thread: storage_clear() failed      */
     EVT_PREP_TIMEOUT,         /* prep timer: no sensor contact -> IDLE (not an error) */
+    EVT_BATT_REPORTED,        /* UART thread: battery frame sent for a REPORT_ACK request (PAIRING: start advertising) */
+    EVT_BATT_FULL,            /* charging thread: battery at 100% (posted only in CHARGING) */
+    EVT_BATT_REPORT_TIMEOUT,  /* batt report timer: no EVT_BATT_REPORTED within BATT_REPORT_TIMEOUT_MS (PAIRING: advertise anyway) */
 } system_event_t;
 
 /* Defined in main.c */
 extern struct k_msgq event_queue;
 
 /* Case reporting (UART thread) runs in every state except COLLECT, where
- * nothing is sent. The semaphore wakes the
- * UART thread for case link status changes (case_link_init()) and for
- * docking. Defined in main.c. */
+ * nothing is sent. The semaphore wakes the UART thread for case link status
+ * changes (case_link_init()) and for battery_report_request(). Defined in
+ * main.c. */
 extern struct k_sem batt_report_sem;
+
+/* Ask the charging thread to read the PMIC now and update the case link.
+ * REPORT_FORCE: the UART thread then sends a frame even if nothing changed.
+ * REPORT_ACK:   as FORCE, and the UART thread posts EVT_BATT_REPORTED once
+ *               that frame is sent. Never blocks. Defined in main.c. */
+#define REPORT_FORCE  BIT(0)
+#define REPORT_ACK    BIT(1)
+void battery_report_request(atomic_val_t flags);
 
 /* Data thread jobs. connected_entry() requests TRANSFER, done_entry()
  * requests CLEAR: each sets data_job and gives data_job_sem. The data
@@ -72,7 +84,7 @@ extern atomic_t     data_job;
 extern atomic_t     data_job_gen;
 
 typedef struct {
-    system_state_t current;
+    atomic_t       current;     /* system_state_t; written only under sm_mutex, read lock-free */
     system_state_t previous;
     error_code_t   error_code;
     bool           placed_in_case;
@@ -94,16 +106,34 @@ const char *get_state_name(system_state_t state);
 void sm_init(error_code_t boot_error);  /* ERROR_NONE -> IDLE, else -> ERROR */
 void sm_transition(system_state_t new_state);
 
-/*** Thread-safe access to the state machine (all calls take the SM mutex) ***/
-system_state_t sm_get_state(void);
+/*
+ * Thread-safe access to the state machine. All calls except sm_get_state()
+ * take sm_mutex and may block while a transition runs: call them only from
+ * threads, never from BT callbacks/work, PMIC callbacks, timer expiry, ISRs
+ * or the system workqueue (those only post events; see sm_mutex in states.c).
+ */
+system_state_t sm_get_state(void);      /* lock-free (atomic), never blocks */
+system_state_t sm_get_previous(void);
 void           sm_set_flag(sm_flag_t flag);
 bool           sm_get_flag(sm_flag_t flag);
 error_code_t   sm_get_error(void);
 void           sm_raise_error(error_code_t code);   /* sets code + goes to ERROR */
 void           sm_clear_error(void);
-/* EVT_BLE_DISCONNECTED in CONNECTED: back to PAIRING (stored data kept) up to
- * BLE_RECONNECT_MAX times per session, then ERROR_BLE_CONNECTION. */
+/* EVT_BLE_DISCONNECTED in CONNECTED: back to PAIRING (stored data kept).
+ * EVT_PAIRING_TIMEOUT in PAIRING: advertise again.
+ * Both share one budget of BLE_RECONNECT_MAX retries per upload, then
+ * ERROR_BLE_CONNECTION (upload error, ERR_BLE on the case). */
 void           sm_ble_link_lost(void);
+void           sm_pairing_retry(void);
+
+/* EVT_BATT_REPORTED (or EVT_BATT_REPORT_TIMEOUT) in PAIRING: the case has
+ * the battery level and BLE_INIT (or it never got sent), start advertising
+ * (once per PAIRING attempt). If the BLE_INIT flash check found no stored
+ * data, goes to CHARGING instead. Also stops the battery report timer. */
+void           sm_pairing_start_adv(void);
+
+/* True from CONNECTED -> CHARGING (upload done) until DONE clears storage. */
+bool           sm_upload_awaiting_clear(void);
 
 /*** Transition Entry Functions ***/
 void idle_entry(void);

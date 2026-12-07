@@ -8,6 +8,7 @@
 #include <ble/ble.h>
 #include <ble/storage.h>
 #include "states.h"
+#include "uart.h"
 
 /*Servie UUID: 117173dc-c238-48d4-9b70-88b48f3134b1*/
 #define BT_UUID_PMIC_SVC_VAL  BT_UUID_128_ENCODE(0x117173dc, 0xc238, 0x48d4, 0x9b70, 0x88b48f3134b)
@@ -22,6 +23,8 @@
 #define BT_UUID_PMIC_CTRL     BT_UUID_DECLARE_128(BT_UUID_PMIC_CTRL_VAL)
 
 #define NOTIFY_INTERVAL 500
+
+/* Callbacks only post events; never call sm_* (see sm_mutex in states.c). */
 
 static bool notify_enabled;
 
@@ -48,6 +51,45 @@ static atomic_t adv_pending = ATOMIC_INIT(0);
 
 /* HCI reason of the last disconnect, for logging (ble_last_disconnect_reason()). */
 static atomic_t last_disconnect_reason = ATOMIC_INIT(0);
+
+/* Link status reported to the case (ble field of the case link frame).
+ * Changed by the BT callbacks, the workqueue and the state/data threads, so
+ * the check and the case link update happen under one lock. */
+static enum ble_state link_status = BLE_OFF;
+static K_MUTEX_DEFINE(status_lock);
+
+/* Report `next` to the case; if `only_from` is not NULL, only when the
+ * current status is one of `n` values in it. Wakes the UART thread on change. */
+static void status_set_from(enum ble_state next, const enum ble_state *only_from, size_t n)
+{
+    k_mutex_lock(&status_lock, K_FOREVER);
+    bool ok = (only_from == NULL);
+
+    for (size_t i = 0; !ok && i < n; i++) {
+        ok = (link_status == only_from[i]);
+    }
+    if (ok && link_status != next) {
+        printk("BLE: case status %d -> %d\n", link_status, next);
+        link_status = next;
+        case_link_update_ble(next);
+    }
+    k_mutex_unlock(&status_lock);
+}
+
+static void status_set(enum ble_state next)
+{
+    status_set_from(next, NULL, 0);
+}
+
+void ble_status_clear(void)
+{
+    status_set(BLE_OFF);
+}
+
+void ble_status_init(void)
+{
+    status_set(BLE_INIT);
+}
 
 struct pack_ctx {
     uint8_t pkt[244];
@@ -119,6 +161,7 @@ static void adv_restart(struct k_work *work)
         printk("Advertising failed to restart (err %d) \n", err);
     } else {
         printk("Advertising restarted \n");
+        status_set(BLE_ADVERTISING);
     }
 }
 
@@ -140,6 +183,7 @@ static void adv_deferred_start(struct k_work *work)
         ble_post(EVT_PAIRING_TIMEOUT);
     } else {
         printk("Advertising started (after recycle) \n");
+        status_set(BLE_ADVERTISING);
     }
 }
 
@@ -163,6 +207,7 @@ static void connected(struct bt_conn *conn, uint8_t err)
 
     notify_enabled = false;
     k_sem_reset(&subscribed_sem);
+    status_set(BLE_CONNECTED);
     ble_post(EVT_BLE_CONNECTED);
 }
 
@@ -186,6 +231,13 @@ static void disconnected(struct bt_conn *conn, uint8_t reason)
         bt_conn_unref(old);
     }
     notify_enabled = false;
+
+    /* A lost link shows as OFF until PAIRING advertises again; after a
+     * finished transfer (we dropped the link) TRANSFER_COMPLETE stays. */
+    static const enum ble_state live[] = {
+        BLE_ADVERTISING, BLE_CONNECTED, BLE_TRANSFERRING,
+    };
+    status_set_from(BLE_OFF, live, ARRAY_SIZE(live));
     ble_post(EVT_BLE_DISCONNECTED);
 }
 
@@ -267,6 +319,7 @@ int ble_adv_start(void)
     }
 
     printk("Advertising started \n");
+    status_set(BLE_ADVERTISING);
     return 0;
 }
 
@@ -275,6 +328,11 @@ void ble_adv_stop(void)
     atomic_set(&adv_wanted, 0);
     atomic_set(&adv_pending, 0);
     (void)bt_le_adv_stop();
+
+    /* Only if no phone connected (connected() already reported CONNECTED).
+     * Also clears INIT when PAIRING ends before advertising started. */
+    static const enum ble_state adv[] = { BLE_INIT, BLE_ADVERTISING };
+    status_set_from(BLE_OFF, adv, ARRAY_SIZE(adv));
 }
 
 uint8_t ble_last_disconnect_reason(void)
@@ -305,6 +363,8 @@ int send_storage_data(void) {
         return -ENOTCONN;
     }
 
+    status_set(BLE_TRANSFERRING);
+
     while (err == 0 && storage_read_next(&loc, buf, sizeof(buf), &len) == 0){
         /* Only the AFE thread writes records (struct afe_record). */
         struct afe_record r;
@@ -332,5 +392,13 @@ int send_storage_data(void) {
 
     bt_conn_unref(conn);
     printk("sent %d records (err %d) \n", count, err);
+
+    if (err == 0) {
+        status_set(BLE_TRANSFER_COMPLETE);
+    } else {
+        /* Back to CONNECTED unless the link already dropped (-> OFF). */
+        static const enum ble_state xfer[] = { BLE_TRANSFERRING };
+        status_set_from(BLE_CONNECTED, xfer, ARRAY_SIZE(xfer));
+    }
     return err;
 }

@@ -71,6 +71,12 @@ int storage_clear(void){
 	return fcb_clear(&storage_fcb);
 }
 
+bool storage_has_data(void){
+	/* Only the AFE thread (COLLECT) and the data thread (DONE) change the
+	 * FCB, never while PAIRING calls this. */
+	return !fcb_is_empty(&storage_fcb);
+}
+
 static __maybe_unused int read_cb(struct fcb_entry_ctx *ctx, void *arg){
 	struct read_ctx *r = arg;
 	size_t len = MIN(ctx->loc.fe_data_len, r->len);

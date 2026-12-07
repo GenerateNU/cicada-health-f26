@@ -20,6 +20,7 @@
 
 static const struct device *const pmic = DEVICE_DT_GET(PMIC_NODE);
 
+/* Callbacks only post events; never call sm_* (see sm_mutex in states.c). */
 static struct gpio_callback fault_cb;
 static pmic_fault_cb_t charger_error_cb;
 

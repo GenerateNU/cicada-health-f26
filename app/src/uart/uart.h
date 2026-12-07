@@ -24,8 +24,10 @@ enum charge_state {
     CHG_ERROR
 };
 
+/* Values are on the wire: the case firmware's decoder must match. */
 enum ble_state {
     BLE_OFF = 0,
+    BLE_INIT,               /* 1: PAIRING started with data in flash (sent before ADVERTISING; empty flash stays OFF) */
     BLE_ADVERTISING,
     BLE_CONNECTED,
     BLE_TRANSFERRING,

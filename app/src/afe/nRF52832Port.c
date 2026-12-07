@@ -99,6 +99,7 @@ void AD5940_MCUIntDisable(void)
     gpio_pin_interrupt_configure_dt(&irq, GPIO_INT_DISABLE);
 }
 
+/* Callbacks only post events; never call sm_* (see sm_mutex in states.c). */
 /* MCU related external line interrupt service routine */
 static void gp0_isr(const struct device *dev, struct gpio_callback *cb, uint32_t pins)
 {

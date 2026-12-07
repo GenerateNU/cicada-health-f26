@@ -25,7 +25,6 @@
 /* skip stuff for testing*/
 #define SKIP_CHARGING 0
 #define SKIP_DOCK 1
-#define TEST_COLLECT_TIME_S  180
 
 #define STATE_STACK_SIZE    2048
 #define STATE_PRIORITY      4
@@ -35,10 +34,15 @@
 #define DATA_PRIORITY      3
 #define UART_STACK_SIZE  2048
 #define UART_PRIORITY    6
+#define CHARGE_STACK_SIZE  2048
+#define CHARGE_PRIORITY    7
 
-/* How often the UART thread reports to the case (every state but COLLECT,
- * docked or not). */
-#define BATT_REPORT_PERIOD_S  5
+/* How often the UART thread resends the status to the case (every state but
+ * COLLECT, docked or not). Any change is also sent right away. */
+#define BATT_REPORT_PERIOD_S  1
+
+/* How often the charging thread reads the PMIC. */
+#define CHARGE_READ_PERIOD_S  2
 
 /* How long the device stays in ERROR before returning to IDLE. */
 #define ERROR_HOLD_S  180
@@ -48,6 +52,19 @@ K_MSGQ_DEFINE(event_queue, sizeof(system_event_t), 16, 4);
 
 /******** Case reporting (always on) ********/
 K_SEM_DEFINE(batt_report_sem, 0, 1);
+
+/* Charging thread: wakes early on battery_report_request(). */
+static K_SEM_DEFINE(charge_wake_sem, 0, 1);
+/* REPORT_* flags requested, not yet read by the charging thread. */
+static atomic_t charge_report_flags = ATOMIC_INIT(0);
+/* REPORT_* flags handed on to the UART thread after the PMIC was read. */
+static atomic_t uart_report_flags = ATOMIC_INIT(0);
+
+void battery_report_request(atomic_val_t flags)
+{
+    atomic_or(&charge_report_flags, flags);
+    k_sem_give(&charge_wake_sem);
+}
 
 /******** Data thread jobs (CONNECTED / DONE) ********/
 K_SEM_DEFINE(data_job_sem, 0, 1);
@@ -71,7 +88,10 @@ static struct k_thread state_thread_data;
 static struct k_thread afe_thread_data;
 static struct k_thread data_thread_data;
 static struct k_thread uart_thread_data;
+K_THREAD_STACK_DEFINE(charge_stack, CHARGE_STACK_SIZE);
+static struct k_thread charge_thread_data;
 
+/* Callbacks only post events; never call sm_* (see sm_mutex in states.c). */
 /* Post an event to the state thread. Never blocks: safe from callbacks and
  * workqueue context. */
 static void post_event(system_event_t evt)
@@ -81,21 +101,12 @@ static void post_event(system_event_t evt)
     }
 }
 
-#if TEST_COLLECT_TIME_S
-static void test_collect_timer_expiry(struct k_timer *t)
-{
-    printk("TEST: collect timer done, faking EVT_IN_CASE\n");
-    post_event(EVT_IN_CASE);
-}
-K_TIMER_DEFINE(test_collect_timer, test_collect_timer_expiry, NULL);
-#endif
-
 /* Runs in the PMIC driver / system workqueue: only post, never transition. */
 static void on_dock_change(bool docked)
 {
     post_event(docked ? EVT_IN_CASE : EVT_REMOVED_FROM_CASE);
     if (docked) {
-        k_sem_give(&batt_report_sem);   /* report to the case right away */
+        battery_report_request(REPORT_FORCE);   /* report to the case right away */
     }
 }
 
@@ -115,15 +126,15 @@ void state_thread(void *p1, void *p2, void *p3)
     while (1) {
         switch (sm_get_state()) {
 
-        /* ── IDLE: wait to be placed in the case ── */
+        /* ── IDLE: docked and waiting to be taken out (after DONE, or at
+         * boot until the first dock event). Removal -> PREP; EVT_IN_CASE
+         * (boot docked) -> CHARGING. ── */
         case STATE_IDLE:
-            if (pmic_is_docked()) {
-                sm_transition(STATE_CHARGING);
-                break;
-            }
             k_msgq_get(&event_queue, &evt, K_FOREVER);
             if (evt == EVT_IN_CASE) {
                 sm_transition(STATE_CHARGING);
+            } else if (evt == EVT_REMOVED_FROM_CASE) {
+                sm_transition(STATE_PREP);
             }
         #if SKIP_CHARGING
             printk("SKIP_CHARGING: faking EVT_IN_CASE\n");
@@ -132,18 +143,28 @@ void state_thread(void *p1, void *p2, void *p3)
         #endif
             break;
 
-        /* ── CHARGING: wait to be removed from the case, or a fault ── */
+        /* ── CHARGING: after an upload, wait for 100% (-> DONE clears
+         * storage). Otherwise wait to be removed from the case. ── */
         case STATE_CHARGING:
             #if SKIP_CHARGING
+            if (!sm_upload_awaiting_clear()) {
                 printk("SKIP_CHARGING: leaving CHARGING\n");
                 k_sleep(K_SECONDS(2));
                 sm_transition(STATE_PREP);
                 break;
+            }
             #endif
             k_msgq_get(&event_queue, &evt, K_FOREVER);
             switch (evt) {
+            case EVT_BATT_FULL:
+                if (sm_upload_awaiting_clear()) {
+                    sm_transition(STATE_DONE);
+                }
+                break;
             case EVT_REMOVED_FROM_CASE:
-                sm_transition(STATE_PREP);
+                /* Taken out before 100% after an upload: still clear the
+                 * sent data (DONE then goes to PREP, not IDLE). */
+                sm_transition(sm_upload_awaiting_clear() ? STATE_DONE : STATE_PREP);
                 break;
             case EVT_OVERCHARGE:
                 sm_raise_error(ERROR_OVERCHARGING);
@@ -153,7 +174,9 @@ void state_thread(void *p1, void *p2, void *p3)
             }
             break;
 
-        /* ── PREP: AFE thread initializes and waits for sensor contact ── */
+        /* ── PREP: AFE thread initializes and waits for sensor contact.
+         * Undocked it never gives up: after PREP_TIMEOUT_S it only logs and
+         * keeps measuring. Contact -> COLLECT, docking -> CHARGING. ── */
         case STATE_PREP:
             #if SIMULATE_AFE_FAIL
                 sm_raise_error(ERROR_AFE_INIT);
@@ -170,10 +193,13 @@ void state_thread(void *p1, void *p2, void *p3)
                 sm_transition(STATE_CHARGING);
                 break;
             case EVT_PREP_TIMEOUT:
-                /* No sensor contact: not an error. IDLE turns the AFE off
-                 * and waits there until the device is docked again. */
-                printk("PREP: no contact, timed out \n");
-                sm_transition(STATE_IDLE);
+                if (pmic_is_docked()) {
+                    /* Its EVT_IN_CASE was lost or is still queued. */
+                    sm_transition(STATE_CHARGING);
+                } else {
+                    /* Stay in PREP, AFE untouched (no restart/recalibration). */
+                    printk("PREP: no contact yet, continuing slow contact check\n");
+                }
                 break;
             case EVT_AFE_ERROR:
                 sm_raise_error(ERROR_AFE_INIT);
@@ -183,15 +209,8 @@ void state_thread(void *p1, void *p2, void *p3)
             }
             break;
 
-        /* ── COLLECT: AFE thread stores samples until removal ── */
+        /* ── COLLECT: AFE thread stores samples until docked in the case ── */
         case STATE_COLLECT:
-        #if TEST_COLLECT_TIME_S
-            /* Start once per visit, not on every event */
-            if (k_timer_remaining_get(&test_collect_timer) == 0) {
-                k_timer_start(&test_collect_timer, K_SECONDS(TEST_COLLECT_TIME_S), K_NO_WAIT);
-            }
-        #endif
-
             k_msgq_get(&event_queue, &evt, K_FOREVER);
             switch (evt) {
             case EVT_DEVICE_REMOVED:
@@ -212,7 +231,9 @@ void state_thread(void *p1, void *p2, void *p3)
             }
             break;
 
-        /* ── PAIRING: advertise until a phone connects or the timer runs out ── */
+        /* ── PAIRING (docked): BLE_INIT + battery level to the case (flash
+         * checked; empty -> CHARGING, no upload), then advertise until a
+         * phone connects. A timeout retries, up to BLE_RECONNECT_MAX. ── */
         case STATE_PAIRING:
             #if SIMULATE_PAIRING_FAIL
                 sm_raise_error(ERROR_BLE_CONNECTION);
@@ -221,15 +242,25 @@ void state_thread(void *p1, void *p2, void *p3)
 
             k_msgq_get(&event_queue, &evt, K_FOREVER);
             switch (evt) {
+            case EVT_BATT_REPORTED:
+                sm_pairing_start_adv();     /* also stops the report timer */
+                break;
+            case EVT_BATT_REPORT_TIMEOUT:
+                printk("PAIRING: no battery report in 5 s, advertising anyway\n");
+                sm_pairing_start_adv();     /* no-op if a late report already started it */
+                break;
             case EVT_BLE_CONNECTED:
                 sm_set_flag(SM_FLAG_BLE_CONNECTED);
                 sm_transition(STATE_CONNECTED);
                 break;
             case EVT_PAIRING_TIMEOUT:
-                sm_raise_error(ERROR_BLE_CONNECTION);
+                sm_pairing_retry();
+                break;
+            case EVT_REMOVED_FROM_CASE:
+                /* Upload interrupted: stored data is kept. */
+                sm_raise_error(ERROR_UNDOCKED);
                 break;
             case EVT_IN_CASE:
-            case EVT_REMOVED_FROM_CASE:
             default:
                 break;
             }
@@ -241,7 +272,7 @@ void state_thread(void *p1, void *p2, void *p3)
             switch (evt) {
             case EVT_TRANSFER_COMPLETE:
                 sm_set_flag(SM_FLAG_DATA_TRANSFERRED);
-                sm_transition(STATE_DONE);
+                sm_transition(STATE_CHARGING);
                 break;
             case EVT_BLE_DISCONNECTED:
                 /* Advertise again; the next transfer resends everything. */
@@ -251,19 +282,23 @@ void state_thread(void *p1, void *p2, void *p3)
                 /* Not posted when the link dropped (see data_thread()). */
                 sm_raise_error(ERROR_BLE_CONNECTION);
                 break;
-            case EVT_IN_CASE:
             case EVT_REMOVED_FROM_CASE:
+                /* Upload interrupted: stored data is kept. */
+                sm_raise_error(ERROR_UNDOCKED);
+                break;
+            case EVT_IN_CASE:
             default:
                 break;
             }
             break;
 
-        /* ── DONE: data thread clears storage, then back to IDLE ── */
+        /* ── DONE (battery full after an upload): data thread clears
+         * storage, then IDLE while still docked (PREP if it was taken out) ── */
         case STATE_DONE:
             k_msgq_get(&event_queue, &evt, K_FOREVER);
             switch (evt) {
             case EVT_DATA_CLEARED:
-                sm_transition(STATE_IDLE);
+                sm_transition(pmic_is_docked() ? STATE_IDLE : STATE_PREP);
                 break;
             case EVT_DATA_CLEAR_FAILED:
                 sm_raise_error(ERROR_FLASH);
@@ -276,7 +311,8 @@ void state_thread(void *p1, void *p2, void *p3)
             }
             break;
 
-        /* ── ERROR: hold for ERROR_HOLD_S, then go back to IDLE ── */
+        /* ── ERROR: hold for ERROR_HOLD_S, then CHARGING if docked, else
+         * PREP (stored data is kept: only DONE clears it). ── */
         case STATE_ERROR: {
             int64_t until = k_uptime_get() + (int64_t)ERROR_HOLD_S * MSEC_PER_SEC;
             int64_t left;
@@ -284,15 +320,13 @@ void state_thread(void *p1, void *p2, void *p3)
             while ((left = until - k_uptime_get()) > 0) {
                 if (k_msgq_get(&event_queue, &evt, K_MSEC(left)) == 0 &&
                     evt == EVT_IN_CASE) {
-                    k_sem_give(&batt_report_sem);
+                    battery_report_request(REPORT_FORCE);
                 }
             }
 
-            sm_transition(STATE_IDLE);
-
-            if (pmic_is_docked()) {
-                post_event(EVT_IN_CASE);
-            }
+            /* A dock change after this check is still queued and is
+             * handled by the next state. */
+            sm_transition(pmic_is_docked() ? STATE_CHARGING : STATE_PREP);
             break;
         }
 
@@ -382,11 +416,57 @@ static enum charge_state case_charge_state(enum pmic_charge_state state)
     }
 }
 
-/* Put the battery status into the case */
-static void uart_send_status(enum pmic_batt_level level, enum pmic_charge_state state)
+/* Put the battery status into the case link. Returns true if full. */
+static bool charge_update_case(enum pmic_batt_level level, enum pmic_charge_state state)
 {
+    enum charge_state charge = case_charge_state(state);
+
+    /* Report full as soon as the battery level reads 100%, without waiting
+     * for the PMIC to finish the CV phase and set its "complete" bit. */
+    if (charge == CHG_CHARGING && level == PMIC_BATT_100) {
+        charge = CHG_FULL;
+    }
+
     case_link_update_battery((enum batt_level)((int)level / 25));
-    case_link_update_charge(case_charge_state(state));
+    case_link_update_charge(charge);
+    return charge == CHG_FULL;
+}
+
+/*
+ * Charging thread: the only reader of the PMIC battery status and the only
+ * caller of case_link_update_battery() / _charge(). Reads every
+ * CHARGE_READ_PERIOD_S and on battery_report_request(); in CHARGING it posts
+ * EVT_BATT_FULL once the battery is at 100%.
+ */
+void charge_thread(void *p1, void *p2, void *p3)
+{
+    ARG_UNUSED(p1); ARG_UNUSED(p2); ARG_UNUSED(p3);
+    printk("Charging thread started\n");
+
+    struct pmic_battery_status status;
+
+    while (1) {
+        int ret = pmic_battery_update(&status);
+
+        if (ret < 0) {
+            printk("CHARGE: battery read failed (%d)\n", ret);
+        } else if (charge_update_case(pmic_batt_level_get(&status), status.charge_state) &&
+                   sm_get_state() == STATE_CHARGING) {
+            post_event(EVT_BATT_FULL);
+        }
+
+        /* Hand requests on to the UART thread only after the read, so the
+         * frame it sends carries this battery level. Forwarded even if the
+         * read failed, so PAIRING never waits on a dead PMIC. */
+        atomic_val_t flags = atomic_clear(&charge_report_flags);
+
+        if (flags != 0) {
+            atomic_or(&uart_report_flags, flags);
+            k_sem_give(&batt_report_sem);
+        }
+
+        k_sem_take(&charge_wake_sem, K_SECONDS(CHARGE_READ_PERIOD_S));
+    }
 }
 
 void uart_thread(void *p1, void *p2, void *p3)
@@ -394,7 +474,6 @@ void uart_thread(void *p1, void *p2, void *p3)
     ARG_UNUSED(p1); ARG_UNUSED(p2); ARG_UNUSED(p3);
     printk("UART thread started\n");
 
-    struct pmic_battery_status status;
     int64_t next_report = 0;
 
     while (1) {
@@ -404,24 +483,29 @@ void uart_thread(void *p1, void *p2, void *p3)
         if (now >= next_report) {
             next_report = now + (int64_t)BATT_REPORT_PERIOD_S * MSEC_PER_SEC;
             force = true;   /* send every period, even if unchanged */
-
-            int ret = pmic_battery_update(&status);
-
-            if (ret < 0) {
-                printk("UART: battery read failed (%d)\n", ret);
-            } else {
-                uart_send_status(pmic_batt_level_get(&status), status.charge_state);
-            }
         }
 
-        /* Sends every period, and right away when the status changes.
+        atomic_val_t flags = atomic_clear(&uart_report_flags);
+
+        if (flags & (REPORT_FORCE | REPORT_ACK)) {
+            force = true;
+        }
+
+        /* Sends every period, and right away when the status changes
+         * (battery/charge from the charging thread, ble from ble.c, errors).
          * Nothing is sent in COLLECT: a status change stays pending and goes
          * out after COLLECT ends (at the latest with the next periodic report). */
         if (sm_get_state() != STATE_COLLECT) {
             case_link_flush(force);
         }
 
-        k_sem_take(&batt_report_sem, K_MSEC(next_report - now));
+        if (flags & REPORT_ACK) {
+            post_event(EVT_BATT_REPORTED);  /* PAIRING may advertise now */
+        }
+
+        int64_t wait = next_report - k_uptime_get();
+
+        k_sem_take(&batt_report_sem, K_MSEC(MAX(wait, 0)));
     }
 }
 
@@ -536,6 +620,14 @@ int main(void)
         uart_thread, NULL, NULL, NULL,
         UART_PRIORITY, 0, K_NO_WAIT);
     k_thread_name_set(uart_tid, "uart");
+
+    printk("creating charging thread \n");
+    k_tid_t charge_tid = k_thread_create(
+        &charge_thread_data, charge_stack,
+        K_THREAD_STACK_SIZEOF(charge_stack),
+        charge_thread, NULL, NULL, NULL,
+        CHARGE_PRIORITY, 0, K_NO_WAIT);
+    k_thread_name_set(charge_tid, "charge");
 
     return 0;
 }

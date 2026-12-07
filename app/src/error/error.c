@@ -20,3 +20,8 @@ void flash_error(void)
 {
     printk("***ERROR: FLASH WRITE FAILED*** \n");
 }
+
+void undocked_error(void)
+{
+    printk("***ERROR: REMOVED FROM CASE DURING UPLOAD (data kept)*** \n");
+}

@@ -37,6 +37,13 @@
 /* Consecutive samples past a threshold before an event is posted. */
 #define SENSOR_CONSECUTIVE_SAMPLES  2
 
+/* TEMPORARY bring-up: 1 = skip the contact-threshold check in PREP. The AFE
+ * still has to init and deliver a sample, then EVT_AFE_READY is posted on the
+ * first sample whatever its value (PREP -> COLLECT). Set to 0 for real use. */
+#ifndef BYPASS_AFE_CONTACT
+#define BYPASS_AFE_CONTACT 1
+#endif
+
 K_SEM_DEFINE(afe_irq_sem, 0, 1);
 
 #if SENSOR_CONTACT_DIRECTION == SENSOR_DIR_RISING
@@ -64,6 +71,8 @@ bool afe_sample_removed(int32_t nanoamps)
     return nanoamps > SENSOR_REMOVED_NA;
 #endif
 }
+
+/* Callbacks only post events; never call sm_* (see sm_mutex in states.c). */
 
 /* ---------------- Thread ---------------- */
 
@@ -328,12 +337,20 @@ void afe_thread(void *p1, void *p2, void *p3)
             uint32_t ts = now - (count - 1 - i) * AFE_SAMPLE_PERIOD_MS;
 
             if (mode == AFE_MODE_PREP) {
+#if BYPASS_AFE_CONTACT
+                if (!posted) {
+                    printk("AFE: contact check bypassed (%d nA)\n", na);
+                    afe_post(EVT_AFE_READY);
+                    posted = true;
+                }
+#else
                 contact_run = afe_sample_in_contact(na) ? contact_run + 1 : 0;
                 if (!posted && contact_run >= SENSOR_CONSECUTIVE_SAMPLES) {
                     printk("AFE: contact detected (%d nA)\n", na);
                     afe_post(EVT_AFE_READY);
                     posted = true;
                 }
+#endif
             } else { /* AFE_MODE_COLLECT */
                 struct afe_record rec = { .timestamp_ms = ts, .current_na = na };
                 int rc = storage_write(&rec, sizeof(rec));

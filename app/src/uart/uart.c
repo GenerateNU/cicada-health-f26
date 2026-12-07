@@ -14,6 +14,10 @@
  * Power: uart0 has disable-rx and CONFIG_PM_DEVICE is off, so the nRF UARTE
  * driver runs in low-power mode and enables the peripheral only while a
  * frame is being sent.
+ *
+ * case_link_update_*() are called from BT callbacks and work items: they
+ * take only status_lock / atomics. Callbacks only post events; never call
+ * sm_* (see sm_mutex in states.c).
  */
 
 static const struct device *uart = DEVICE_DT_GET(DT_NODELABEL(uart0));
