@@ -4,6 +4,7 @@
 #include "afe.h"
 #include "ble.h"
 #include <zephyr/kernel.h>
+#include <zephyr/drivers/gpio.h>
 
 /* How long PAIRING advertises before giving up -> ERROR_BLE_CONNECTION. */
 #define PAIRING_TIMEOUT_S  300
@@ -53,6 +54,53 @@ static void prep_timer_expired(struct k_timer *timer)
 
 K_TIMER_DEFINE(prep_timer, prep_timer_expired, NULL);
 
+/* Status LED on P0.30: blinks once every 2 s (1 s on, 1 s off) while in
+ * PREP or COLLECT, off otherwise. Started by prep_entry()/collect_entry(),
+ * stopped by prep_exit()/collect_exit(). */
+#define STATUS_LED_TOGGLE_MS  1000
+
+static const struct gpio_dt_spec status_led =
+    GPIO_DT_SPEC_GET(DT_PATH(zephyr_user), status_led_gpios);
+static bool status_led_ok;
+
+/* Runs in ISR context: gpio_pin_toggle_dt() is safe there on nRF. */
+static void status_led_timer_expired(struct k_timer *timer)
+{
+    ARG_UNUSED(timer);
+    gpio_pin_toggle_dt(&status_led);
+}
+
+K_TIMER_DEFINE(status_led_timer, status_led_timer_expired, NULL);
+
+static void status_led_init(void)
+{
+    if (!gpio_is_ready_dt(&status_led) ||
+        gpio_pin_configure_dt(&status_led, GPIO_OUTPUT_INACTIVE) != 0) {
+        printk("Status LED: P0.30 not available\n");
+        return;
+    }
+    status_led_ok = true;
+}
+
+static void status_led_blink_start(void)
+{
+    if (!status_led_ok) {
+        return;
+    }
+    gpio_pin_set_dt(&status_led, 1);
+    k_timer_start(&status_led_timer, K_MSEC(STATUS_LED_TOGGLE_MS),
+                  K_MSEC(STATUS_LED_TOGGLE_MS));
+}
+
+static void status_led_blink_stop(void)
+{
+    if (!status_led_ok) {
+        return;
+    }
+    k_timer_stop(&status_led_timer);
+    gpio_pin_set_dt(&status_led, 0);
+}
+
 static void data_request(enum data_job job)
 {
     if (job == DATA_JOB_TRANSFER) {
@@ -100,19 +148,6 @@ static bool *flag_ptr(sm_flag_t flag)
     }
 }
 
-/* The case link reports status in every state except PREP and COLLECT
- * (the retainer is being worn then). The UART thread still sends only
- * while docked. */
-static void update_case_reporting(system_state_t state)
-{
-    bool active = (state != STATE_PREP && state != STATE_COLLECT);
-
-    atomic_set(&batt_report_active, active ? 1 : 0);
-    if (active) {
-        k_sem_give(&batt_report_sem);
-    }
-}
-
 void sm_transition(system_state_t new_state)
 {
     k_mutex_lock(&sm_mutex, K_FOREVER);
@@ -128,6 +163,8 @@ void sm_transition(system_state_t new_state)
         charging_exit();
     } else if (g_sm.current == STATE_PREP) {
         prep_exit();
+    } else if (g_sm.current == STATE_COLLECT) {
+        collect_exit();
     } else if (g_sm.current == STATE_PAIRING) {
         pairing_exit(new_state);
     } else if (g_sm.current == STATE_CONNECTED) {
@@ -143,8 +180,6 @@ void sm_transition(system_state_t new_state)
     g_sm.device_removed    = false;
     g_sm.ble_connected     = false;
     g_sm.data_transferred  = false;
-
-    update_case_reporting(new_state);
 
     switch (new_state) {
         case STATE_IDLE:        idle_entry();       break;
@@ -173,8 +208,9 @@ void sm_init(error_code_t boot_error)
     g_sm.previous   = g_sm.current;
     g_sm.error_code = boot_error;
 
+    status_led_init();
+
     printk("State machine intialized. Current state: %s \n", get_state_name(g_sm.current));
-    update_case_reporting(g_sm.current);
     if (g_sm.current == STATE_ERROR) {
         error_entry();
     } else {
@@ -269,7 +305,6 @@ void charging_entry(void)
 
 void charging_exit(void)
 {
-    /* Case reporting is handled by update_case_reporting(). */
 }
 
 void error_exit(void)
@@ -287,17 +322,25 @@ void prep_entry(void)
     printk("Entering PREP \n");
     afe_set_mode(AFE_MODE_PREP);
     k_timer_start(&prep_timer, K_SECONDS(PREP_TIMEOUT_S), K_NO_WAIT);
+    status_led_blink_start();
 }
 
 void prep_exit(void)
 {
     k_timer_stop(&prep_timer);
+    status_led_blink_stop();
 }
 
 void collect_entry(void)
 {
     printk("Entering COLLECT \n");
     afe_set_mode(AFE_MODE_COLLECT);
+    status_led_blink_start();
+}
+
+void collect_exit(void)
+{
+    status_led_blink_stop();
 }
 
 void pairing_entry(void)

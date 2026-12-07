@@ -5,7 +5,6 @@
 #include <zephyr/sys/atomic.h>
 #include <zephyr/sys/crc.h>
 #include "uart.h"
-#include "dockDetect.h"
 
 /*
  * Case link: TX-only frames to the charging case over the pogo pins.
@@ -109,11 +108,6 @@ static void send_frame(const struct case_link_status *status)
 void case_link_flush(bool force)
 {
     struct case_link_status stat;
-
-    /* The link only exists while docked. Leave the change pending. */
-    if (!pmic_is_docked()) {
-        return;
-    }
 
     if (!atomic_clear(&pending) && !force) {
         return;

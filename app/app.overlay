@@ -11,6 +11,7 @@
         ad5940-cs-gpios = <&gpio0 5 GPIO_ACTIVE_LOW>;   // 5 for to scale, 26 for test
         ad5940-int-gpios = <&gpio0 8 GPIO_ACTIVE_LOW>;
         ad5940-rst-gpios = <&gpio0 9 GPIO_ACTIVE_LOW>;
+        status-led-gpios = <&gpio0 30 GPIO_ACTIVE_HIGH>; // blinks in PREP / COLLECT
     };
 };
 

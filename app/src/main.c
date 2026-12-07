@@ -36,8 +36,9 @@
 #define UART_STACK_SIZE  2048
 #define UART_PRIORITY    6
 
-/* How often the UART thread reports to the case (every state but PREP/COLLECT). */
-#define BATT_REPORT_PERIOD_S  30
+/* How often the UART thread reports to the case (every state but COLLECT,
+ * docked or not). */
+#define BATT_REPORT_PERIOD_S  5
 
 /* How long the device stays in ERROR before returning to IDLE. */
 #define ERROR_HOLD_S  180
@@ -45,9 +46,8 @@
 /******** State machine event queue ********/
 K_MSGQ_DEFINE(event_queue, sizeof(system_event_t), 16, 4);
 
-/******** Case reporting (every state except PREP / COLLECT) ********/
+/******** Case reporting (always on) ********/
 K_SEM_DEFINE(batt_report_sem, 0, 1);
-atomic_t batt_report_active = ATOMIC_INIT(0);
 
 /******** Data thread jobs (CONNECTED / DONE) ********/
 K_SEM_DEFINE(data_job_sem, 0, 1);
@@ -395,38 +395,33 @@ void uart_thread(void *p1, void *p2, void *p3)
     printk("UART thread started\n");
 
     struct pmic_battery_status status;
-    bool reporting = false;
     int64_t next_report = 0;
 
     while (1) {
-        k_timeout_t wait = K_FOREVER;
+        int64_t now = k_uptime_get();
         bool force = false;
 
-        if (atomic_get(&batt_report_active)) {
-            int64_t now = k_uptime_get();
+        if (now >= next_report) {
+            next_report = now + (int64_t)BATT_REPORT_PERIOD_S * MSEC_PER_SEC;
+            force = true;   /* send every period, even if unchanged */
 
-            if (!reporting || now >= next_report) {
-                reporting = true;
-                next_report = now + (int64_t)BATT_REPORT_PERIOD_S * MSEC_PER_SEC;
+            int ret = pmic_battery_update(&status);
 
-                int ret = pmic_battery_update(&status);
-
-                if (ret < 0) {
-                    printk("UART: battery read failed (%d)\n", ret);
-                } else {
-                    uart_send_status(pmic_batt_level_get(&status), status.charge_state);
-                    force = true;   /* send every period, even if unchanged */
-                }
+            if (ret < 0) {
+                printk("UART: battery read failed (%d)\n", ret);
+            } else {
+                uart_send_status(pmic_batt_level_get(&status), status.charge_state);
             }
-            wait = K_MSEC(next_report - now);
-        } else {
-            reporting = false;
         }
 
-        /* Sends only if docked and something changed (or forced). */
-        case_link_flush(force);
+        /* Sends every period, and right away when the status changes.
+         * Nothing is sent in COLLECT: a status change stays pending and goes
+         * out after COLLECT ends (at the latest with the next periodic report). */
+        if (sm_get_state() != STATE_COLLECT) {
+            case_link_flush(force);
+        }
 
-        k_sem_take(&batt_report_sem, wait);
+        k_sem_take(&batt_report_sem, K_MSEC(next_report - now));
     }
 }
 

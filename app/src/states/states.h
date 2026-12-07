@@ -49,12 +49,11 @@ typedef enum {
 /* Defined in main.c */
 extern struct k_msgq event_queue;
 
-/* Case reporting (UART thread) is active in every state except PREP and
- * COLLECT. sm_transition() / sm_init() set or clear the flag and give the
- * semaphore. The semaphore is also the UART thread's wake for case link
- * status changes (case_link_init()) and for docking. Defined in main.c. */
+/* Case reporting (UART thread) runs in every state except COLLECT, where
+ * nothing is sent. The semaphore wakes the
+ * UART thread for case link status changes (case_link_init()) and for
+ * docking. Defined in main.c. */
 extern struct k_sem batt_report_sem;
-extern atomic_t     batt_report_active;
 
 /* Data thread jobs. connected_entry() requests TRANSFER, done_entry()
  * requests CLEAR: each sets data_job and gives data_job_sem. The data
@@ -119,6 +118,7 @@ void error_entry(void);
 /*** Transition Exit Functions ***/
 void charging_exit(void);
 void prep_exit(void);
+void collect_exit(void);
 void pairing_exit(system_state_t next);
 void connected_exit(void);
 void error_exit(void);

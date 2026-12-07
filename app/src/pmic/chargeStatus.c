@@ -241,8 +241,8 @@ int pmic_battery_init(void)
 		return ret;
 	}
 
-	printk("BATTERY: started, %.3f V, ~%d%%, %s\n", (double)first.voltage,
-	       (int)first.soc, pmic_charge_state_str(first.charge_state));
+	printk("BATTERY: started, %.3f V, ~%d%%\n", (double)first.voltage,
+	       (int)first.soc);
 	return 0;
 }
 

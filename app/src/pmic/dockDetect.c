@@ -70,6 +70,13 @@ static void undock_work_handler(struct k_work *work)
 {
 	ARG_UNUSED(work);
 
+	/* DEBUG: show whether the check below sees a read error or a real VBUS drop. */
+	struct sensor_value dbg_val = {0};
+	int dbg_rc = sensor_attr_get(charger, SENSOR_CHAN_NPM13XX_CHARGER_VBUS_STATUS,
+				     SENSOR_ATTR_NPM13XX_CHARGER_VBUS_PRESENT, &dbg_val);
+	printk("DOCK DBG: undock check t=%lld rc=%d vbus=%d\n", k_uptime_get(), dbg_rc,
+	       dbg_val.val1);
+
 	/* Double-check: VBUS really stayed gone for the whole debounce window. */
 	if (!vbus_present()) {
 		printk("DOCK: removed from case\n");
@@ -85,6 +92,11 @@ static void vbus_event_handler(const struct device *dev, struct gpio_callback *c
 {
 	ARG_UNUSED(dev);
 	ARG_UNUSED(cb);
+
+	/* DEBUG: log every VBUS event with a timestamp to spot contact bounce. */
+	printk("DOCK DBG: event t=%lld events=0x%08x%s%s\n", k_uptime_get(), events,
+	       (events & BIT(NPM13XX_EVENT_VBUS_DETECTED)) ? " DETECTED" : "",
+	       (events & BIT(NPM13XX_EVENT_VBUS_REMOVED)) ? " REMOVED" : "");
 
 	if (events & BIT(NPM13XX_EVENT_VBUS_DETECTED)) {
 		/* Contact came back (or it was just docked): cancel any pending undock. */

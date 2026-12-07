@@ -63,9 +63,8 @@ void case_link_update_ble(enum ble_state state);
 void case_link_update_error(uint8_t mask, bool set);
 
 /*
- * UART thread only. Sends one frame if the status changed (or `force`) and
- * the wearable is docked. While undocked nothing is sent and the change
- * stays pending.
+ * UART thread only. Sends one frame if the status changed (or `force`),
+ * docked or not. The UART thread does not call it in COLLECT.
  */
 void case_link_flush(bool force);
 
