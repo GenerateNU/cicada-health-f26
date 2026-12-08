@@ -5,7 +5,6 @@
 #include "ble.h"
 #include "storage.h"
 #include <zephyr/kernel.h>
-#include <zephyr/drivers/gpio.h>
 
 /* How long one PAIRING attempt advertises before it counts as a retry. */
 #define PAIRING_TIMEOUT_S  300
@@ -90,53 +89,6 @@ static void batt_report_timer_expired(struct k_timer *timer)
 }
 
 K_TIMER_DEFINE(batt_report_timer, batt_report_timer_expired, NULL);
-
-/* Status LED on P0.30: blinks once every 2 s (1 s on, 1 s off) while in
- * PREP or COLLECT, off otherwise. Started by prep_entry()/collect_entry(),
- * stopped by prep_exit()/collect_exit(). */
-#define STATUS_LED_TOGGLE_MS  1000
-
-static const struct gpio_dt_spec status_led =
-    GPIO_DT_SPEC_GET(DT_PATH(zephyr_user), status_led_gpios);
-static bool status_led_ok;
-
-/* Runs in ISR context: gpio_pin_toggle_dt() is safe there on nRF. */
-static void status_led_timer_expired(struct k_timer *timer)
-{
-    ARG_UNUSED(timer);
-    gpio_pin_toggle_dt(&status_led);
-}
-
-K_TIMER_DEFINE(status_led_timer, status_led_timer_expired, NULL);
-
-static void status_led_init(void)
-{
-    if (!gpio_is_ready_dt(&status_led) ||
-        gpio_pin_configure_dt(&status_led, GPIO_OUTPUT_INACTIVE) != 0) {
-        printk("Status LED: P0.30 not available\n");
-        return;
-    }
-    status_led_ok = true;
-}
-
-static void status_led_blink_start(void)
-{
-    if (!status_led_ok) {
-        return;
-    }
-    gpio_pin_set_dt(&status_led, 1);
-    k_timer_start(&status_led_timer, K_MSEC(STATUS_LED_TOGGLE_MS),
-                  K_MSEC(STATUS_LED_TOGGLE_MS));
-}
-
-static void status_led_blink_stop(void)
-{
-    if (!status_led_ok) {
-        return;
-    }
-    k_timer_stop(&status_led_timer);
-    gpio_pin_set_dt(&status_led, 0);
-}
 
 static void data_request(enum data_job job)
 {
@@ -257,8 +209,6 @@ void sm_init(error_code_t boot_error)
     set_state((boot_error == ERROR_NONE) ? STATE_IDLE : STATE_ERROR);
     g_sm.previous   = cur_state();
     g_sm.error_code = boot_error;
-
-    status_led_init();
 
     printk("State machine intialized. Current state: %s \n", get_state_name(cur_state()));
     if (cur_state() == STATE_ERROR) {
@@ -473,25 +423,21 @@ void prep_entry(void)
     afe_set_mode(AFE_MODE_PREP);
     ble_status_clear();
     k_timer_start(&prep_timer, K_SECONDS(PREP_TIMEOUT_S), K_NO_WAIT);
-    status_led_blink_start();
 }
 
 void prep_exit(void)
 {
     k_timer_stop(&prep_timer);
-    status_led_blink_stop();
 }
 
 void collect_entry(void)
 {
     printk("Entering COLLECT \n");
     afe_set_mode(AFE_MODE_COLLECT);
-    status_led_blink_start();
 }
 
 void collect_exit(void)
 {
-    status_led_blink_stop();
 }
 
 void pairing_entry(void)
