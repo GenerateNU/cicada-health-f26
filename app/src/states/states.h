@@ -17,7 +17,7 @@ typedef enum {
 
 typedef enum {
     ERROR_NONE = 0,
-    ERROR_OVERCHARGING,
+    ERROR_CHARGER_FAULT,    /* nPM13xx charger fault that restarting didn't clear */
     ERROR_AFE_INIT,
     ERROR_BLE_CONNECTION,
     ERROR_FLASH,
@@ -32,7 +32,7 @@ typedef enum {
 typedef enum {
     EVT_IN_CASE = 0,          /* VBUS present: device placed in the case  */
     EVT_REMOVED_FROM_CASE,    /* VBUS gone (debounced): removed from case */
-    EVT_OVERCHARGE,           /* nPM13xx NPM13XX_EVENT_CHG_ERROR          */
+    EVT_CHARGER_FAULT,        /* charging thread: charger fault persisted after CHG_FAULT_MAX_RETRIES restarts */
     EVT_AFE_READY,            /* AFE: sensor contact detected (PREP)      */
     EVT_DEVICE_REMOVED,       /* AFE: sensor removal detected (COLLECT)   */
     EVT_AFE_ERROR,            /* AFE: init failed / sensor not responding -> ERROR_AFE_INIT */

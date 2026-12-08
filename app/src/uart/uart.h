@@ -41,6 +41,20 @@ enum ble_state {
 #define ERR_BLE       (1u << 3)
 #define ERR_WDT_RESET (1u << 4)   /* last boot was a watchdog reset */
 
+/*
+ * DEBUG: 1 = the ble byte carries PMIC charger data instead of the BLE state,
+ * for reading on the case log when the retainer's RTT can't be reached.
+ * Frames alternate, tagged by bit 7 of the error byte:
+ *   error bit 7 set   -> ble = battery voltage in 20 mV steps (ble * 20 = mV)
+ *   error bit 7 clear -> ble = charger ERRREASON register (0 = no fault)
+ * The case doesn't range-check ble, so frames stay valid; its Bluetooth LED
+ * is meaningless while this is on. 0 for normal use.
+ */
+#ifndef CASE_LINK_DEBUG_PMIC
+#define CASE_LINK_DEBUG_PMIC 1
+#endif
+#define CASE_LINK_DEBUG_TAG_VBAT (1u << 7)
+
 struct case_link_status {
     uint8_t battery;
     uint8_t charge;
@@ -63,6 +77,10 @@ void case_link_update_battery(enum batt_level level);
 void case_link_update_charge(enum charge_state state);
 void case_link_update_ble(enum ble_state state);
 void case_link_update_error(uint8_t mask, bool set);
+
+/* Latest PMIC reading for CASE_LINK_DEBUG_PMIC (no-op when it is 0).
+ * Lock-free, charging thread. */
+void case_link_update_pmic_debug(uint16_t vbat_mv, uint8_t error_reason);
 
 /*
  * UART thread only. Sends one frame if the status changed (or `force`),

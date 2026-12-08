@@ -2,6 +2,8 @@
 #ifndef CICADA_CHARGE_STATUS_H_
 #define CICADA_CHARGE_STATUS_H_
 
+#include <stdint.h>
+
 enum pmic_charge_state {
     PMIC_CHG_IDLE,
     PMIC_LESS,
@@ -23,6 +25,7 @@ struct pmic_battery_status {
     float current;
     float soc;
     enum pmic_charge_state charge_state;
+    uint8_t error_reason;   /* charger ERRREASON register, 0 = no fault */
 };
 
 int pmic_battery_init(void);

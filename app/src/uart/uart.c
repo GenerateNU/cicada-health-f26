@@ -88,6 +88,33 @@ void case_link_update_error(uint8_t mask, bool set)
     }
 }
 
+static atomic_t dbg_vbat_mv;
+static atomic_t dbg_error_reason;
+
+void case_link_update_pmic_debug(uint16_t vbat_mv, uint8_t error_reason)
+{
+    if (!CASE_LINK_DEBUG_PMIC) {
+        return;
+    }
+    atomic_set(&dbg_vbat_mv, vbat_mv);
+    atomic_set(&dbg_error_reason, error_reason);
+}
+
+/* CASE_LINK_DEBUG_PMIC: put the voltage or the error reason in the ble byte,
+ * alternating every frame (see uart.h). */
+static void apply_pmic_debug(struct case_link_status *stat)
+{
+    static bool send_vbat;
+
+    if (send_vbat) {
+        stat->ble = (uint8_t)MIN(atomic_get(&dbg_vbat_mv) / 20, 255);
+        stat->error |= CASE_LINK_DEBUG_TAG_VBAT;
+    } else {
+        stat->ble = (uint8_t)atomic_get(&dbg_error_reason);
+    }
+    send_vbat = !send_vbat;
+}
+
 static void send_frame(const struct case_link_status *status)
 {
     uint8_t frame[CASE_LINK_FRAME_LEN] = {
@@ -121,6 +148,10 @@ void case_link_flush(bool force)
     stat = current;
     k_mutex_unlock(&status_lock);
     stat.error = (uint8_t)atomic_get(&error_bits);
+
+    if (CASE_LINK_DEBUG_PMIC) {
+        apply_pmic_debug(&stat);
+    }
 
     send_frame(&stat);
 }

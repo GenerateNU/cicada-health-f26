@@ -1,9 +1,9 @@
 #include "error.h"
 #include <zephyr/kernel.h>
 
-void overcharging_error(void)
+void charger_fault_error(void)
 {
-    printk("***ERROR: OVERCHARGING*** \n");
+    printk("***ERROR: CHARGER FAULT (restarts failed)*** \n");
 }
 
 void afe_error(void)

@@ -537,7 +537,7 @@ void error_entry(void)
      * retainer is out of the case, and stored data is kept for a later
      * upload. */
     switch (g_sm.error_code) {
-        case ERROR_OVERCHARGING:    case_link_update_error(ERR_PMIC, true); break;
+        case ERROR_CHARGER_FAULT:   case_link_update_error(ERR_PMIC, true); break;
         case ERROR_AFE_INIT:        case_link_update_error(ERR_AFE, true);  break;
         case ERROR_BLE_CONNECTION:  case_link_update_error(ERR_BLE, true);  break;
         case ERROR_FLASH:           case_link_update_error(ERR_FLASH, true); break;
@@ -545,7 +545,7 @@ void error_entry(void)
     }
 
     switch (g_sm.error_code) {
-        case ERROR_OVERCHARGING:    overcharging_error();   break;
+        case ERROR_CHARGER_FAULT:   charger_fault_error();  break;
         case ERROR_AFE_INIT:        afe_error();            break;
         case ERROR_BLE_CONNECTION:  pairing_error();        break;
         case ERROR_FLASH:           flash_error();          break;

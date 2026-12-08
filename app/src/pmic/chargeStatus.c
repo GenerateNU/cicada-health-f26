@@ -68,7 +68,7 @@ static int batt_level = -1;
  * Read one sample from the nPM1304 charger - battery voltage (V), average
  * current (A)
  */
-static int read_charger(float *v, float *i, int32_t *status)
+static int read_charger(float *v, float *i, int32_t *status, uint8_t *error_reason)
 {
 	struct sensor_value val;
 	int ret;
@@ -96,15 +96,21 @@ static int read_charger(float *v, float *i, int32_t *status)
 	}
 	*status = val.val1;
 
+	/* Error reason register, read by sample_fetch() above. */
+	ret = sensor_channel_get(charger, SENSOR_CHAN_NPM13XX_CHARGER_ERROR, &val);
+	if (ret < 0) {
+		return ret;
+	}
+	*error_reason = (uint8_t)val.val1;
+
 	/* DEBUG: raw charger status / error / VBUS status, to see why charging
 	 * stops (VBUS gone vs charger paused) when no dock event arrives. */
 	{
-		struct sensor_value err = {0}, vbus = {0};
+		struct sensor_value vbus = {0};
 
-		sensor_channel_get(charger, SENSOR_CHAN_NPM13XX_CHARGER_ERROR, &err);
 		sensor_channel_get(charger, SENSOR_CHAN_NPM13XX_CHARGER_VBUS_STATUS, &vbus);
 		printk("CHG DBG: status=0x%02x err=0x%02x vbus_stat=0x%02x\n",
-		       (unsigned)val.val1, (unsigned)err.val1, (unsigned)vbus.val1);
+		       (unsigned)*status, (unsigned)*error_reason, (unsigned)vbus.val1);
 	}
 
 	return 0;
@@ -267,7 +273,7 @@ int pmic_battery_update(struct pmic_battery_status *out)
 	int32_t status;
 	int ret;
 
-	ret = read_charger(&out->voltage, &out->current, &status);
+	ret = read_charger(&out->voltage, &out->current, &status, &out->error_reason);
 	if (ret < 0) {
 		return ret;
 	}

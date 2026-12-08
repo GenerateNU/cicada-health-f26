@@ -126,6 +126,10 @@
             vbus-limit-microamp = <500000>;
             thermistor-ohms = <0>;
             thermistor-beta = <3380>;
+            /* Charge a deeply discharged cell (below the PMIC's VBATLOW
+             * threshold) too, at trickle current. Without it the charger
+             * refuses and faults, and a dead battery never recovers. */
+            vbatlow-charge-enable;
             charging-enable;
         };
     };

@@ -115,10 +115,12 @@ static void on_dock_change(bool docked)
     }
 }
 
-/* Runs in the PMIC driver / system workqueue: only post, never transition. */
+/* Runs in the PMIC driver / system workqueue: only wake the charging thread,
+ * which tries to restart the charger (pmic_fault_recovery_step()) and posts
+ * EVT_CHARGER_FAULT only if that keeps failing. */
 static void on_charger_error(void)
 {
-    post_event(EVT_OVERCHARGE);
+    battery_report_request(REPORT_FORCE);
 }
 
 void state_thread(void *p1, void *p2, void *p3)
@@ -176,8 +178,8 @@ void state_thread(void *p1, void *p2, void *p3)
                  * sent data (DONE then goes to PREP, not IDLE). */
                 sm_transition(sm_upload_awaiting_clear() ? STATE_DONE : STATE_PREP);
                 break;
-            case EVT_OVERCHARGE:
-                sm_raise_error(ERROR_OVERCHARGING);
+            case EVT_CHARGER_FAULT:
+                sm_raise_error(ERROR_CHARGER_FAULT);
                 break;
             default:
                 break;
@@ -459,9 +461,20 @@ void charge_thread(void *p1, void *p2, void *p3)
 
         if (ret < 0) {
             printk("CHARGE: battery read failed (%d)\n", ret);
-        } else if (charge_update_case(pmic_batt_level_get(&status), status.charge_state) &&
-                   sm_get_state() == STATE_CHARGING) {
-            post_event(EVT_BATT_FULL);
+        } else {
+            if (charge_update_case(pmic_batt_level_get(&status), status.charge_state) &&
+                sm_get_state() == STATE_CHARGING) {
+                post_event(EVT_BATT_FULL);
+            }
+
+            case_link_update_pmic_debug((uint16_t)(status.voltage * 1000.0f),
+                                        status.error_reason);
+
+            /* Clears a charger fault and re-enables charging; true only once
+             * the restarts have run out. */
+            if (pmic_fault_recovery_step(pmic_is_docked(), status.error_reason)) {
+                post_event(EVT_CHARGER_FAULT);
+            }
         }
 
         /* Hand requests on to the UART thread only after the read, so the
