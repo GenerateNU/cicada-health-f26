@@ -6,8 +6,9 @@ It uploads a signed image and reboots the device into it as a **test**. It **con
 
 ### Before you run it
 
-- The device must run firmware with MCUmgr over BLE (OTA Phase 2). Phase 1 firmware doesn't have it yet.
-- The device must be docked and advertising.
+- The device must run firmware with MCUmgr over BLE (OTA Phase 2 or later), flashed once over SWD.
+- The device must be docked and advertising. Until OTA Phase 3, it only advertises in PAIRING (see below).
+- Close the iOS app. The wearable takes one connection, and the app may grab it first.
 - Give your terminal app Bluetooth access: System Settings → Privacy & Security → Bluetooth. Without it, macOS kills the script with exit code 134 and no message.
 - Install `uv` (`brew install uv`). Without uv, run `pip install "smpclient[ble]~=7.4"` and use `python3` instead of `uv run`.
 
@@ -19,6 +20,17 @@ uv run tools/ota.py <image> --device Cicada-3F2A   # name or address, when sever
 ```
 
 Always pass `zephyr.signed.bin`. The script rejects `.hex` files and unsigned images. If it gets interrupted, run the same command again: it skips the upload if the new image is already running and just confirms it.
+
+### Until OTA Phase 3: update in two steps
+
+The wearable only advertises in PAIRING: docked, after a COLLECT session, with data in flash. After the OTA reset it boots into CHARGING and stops advertising, so:
+
+1. Undock. With `BYPASS_AFE_CONTACT=1` it reaches COLLECT on the first sample (~30 s). Let a few samples land, then dock. It's now in PAIRING.
+2. Run `uv run tools/ota.py <image> --reboot-timeout 10`. It uploads and resets, then gives up on reconnecting. That's expected here.
+3. Undock, wait for COLLECT again, then dock.
+4. Run the same command again. It sees the new image already running and just confirms it.
+
+Until step 4, the new image is unconfirmed: any reset (watchdog, crash, power loss) reverts it.
 
 ### What the output means
 
