@@ -5,7 +5,7 @@
 #include "ble.h"
 #include "storage.h"
 #include <zephyr/kernel.h>
-#include <zephyr/drivers/gpio.h>
+#include <zephyr/drivers/pwm.h>
 
 /* How long one PAIRING attempt advertises before it counts as a retry. */
 #define PAIRING_TIMEOUT_S  300
@@ -91,51 +91,40 @@ static void batt_report_timer_expired(struct k_timer *timer)
 
 K_TIMER_DEFINE(batt_report_timer, batt_report_timer_expired, NULL);
 
-/* Status LED on P0.30: blinks once every 2 s (1 s on, 1 s off) while in
- * PREP or COLLECT, off otherwise. Started by prep_entry()/collect_entry(),
- * stopped by prep_exit()/collect_exit(). */
-#define STATUS_LED_TOGGLE_MS  1000
+/* Status LED on P0.30 (PWM0 channel 0): breathes all the time, one breath
+ * per BREATHE_PERIOD_MS. Brightness is an eased triangle (smoothstep),
+ * squared: the eye sees roughly the square root of the duty cycle, so a
+ * linear ramp would look like it jumps at the bottom and sits at full.
+ * Runs on the system workqueue; started once in sm_init(). */
+#define BREATHE_PERIOD_MS  4000
+#define BREATHE_STEP_MS    20
 
-static const struct gpio_dt_spec status_led =
-    GPIO_DT_SPEC_GET(DT_PATH(zephyr_user), status_led_gpios);
-static bool status_led_ok;
+static const struct pwm_dt_spec status_led = PWM_DT_SPEC_GET(DT_PATH(zephyr_user));
 
-/* Runs in ISR context: gpio_pin_toggle_dt() is safe there on nRF. */
-static void status_led_timer_expired(struct k_timer *timer)
+static void status_led_breathe(struct k_work *work)
 {
-    ARG_UNUSED(timer);
-    gpio_pin_toggle_dt(&status_led);
+    static uint32_t t_ms;
+    float x = (float)t_ms / (BREATHE_PERIOD_MS / 2);    /* 0..2 */
+
+    if (x > 1.0f) {
+        x = 2.0f - x;                                   /* triangle 0..1..0 */
+    }
+    float s = x * x * (3.0f - 2.0f * x);                /* smoothstep */
+
+    pwm_set_pulse_dt(&status_led, (uint32_t)(status_led.period * s * s));
+    t_ms = (t_ms + BREATHE_STEP_MS) % BREATHE_PERIOD_MS;
+    k_work_schedule(k_work_delayable_from_work(work), K_MSEC(BREATHE_STEP_MS));
 }
 
-K_TIMER_DEFINE(status_led_timer, status_led_timer_expired, NULL);
+static K_WORK_DELAYABLE_DEFINE(status_led_work, status_led_breathe);
 
 static void status_led_init(void)
 {
-    if (!gpio_is_ready_dt(&status_led) ||
-        gpio_pin_configure_dt(&status_led, GPIO_OUTPUT_INACTIVE) != 0) {
-        printk("Status LED: P0.30 not available\n");
+    if (!pwm_is_ready_dt(&status_led)) {
+        printk("Status LED: PWM0 not ready\n");
         return;
     }
-    status_led_ok = true;
-}
-
-static void status_led_blink_start(void)
-{
-    if (!status_led_ok) {
-        return;
-    }
-    gpio_pin_set_dt(&status_led, 1);
-    k_timer_start(&status_led_timer, K_MSEC(STATUS_LED_TOGGLE_MS),
-                  K_MSEC(STATUS_LED_TOGGLE_MS));
-}
-
-static void status_led_blink_stop(void)
-{
-    if (!status_led_ok) {
-        return;
-    }
-    k_timer_stop(&status_led_timer);
-    gpio_pin_set_dt(&status_led, 0);
+    k_work_schedule(&status_led_work, K_NO_WAIT);
 }
 
 static void data_request(enum data_job job)
@@ -213,8 +202,6 @@ void sm_transition(system_state_t new_state)
         charging_exit();
     } else if (old_state == STATE_PREP) {
         prep_exit();
-    } else if (old_state == STATE_COLLECT) {
-        collect_exit();
     } else if (old_state == STATE_PAIRING) {
         pairing_exit(new_state);
     } else if (old_state == STATE_CONNECTED) {
@@ -473,25 +460,17 @@ void prep_entry(void)
     afe_set_mode(AFE_MODE_PREP);
     ble_status_clear();
     k_timer_start(&prep_timer, K_SECONDS(PREP_TIMEOUT_S), K_NO_WAIT);
-    status_led_blink_start();
 }
 
 void prep_exit(void)
 {
     k_timer_stop(&prep_timer);
-    status_led_blink_stop();
 }
 
 void collect_entry(void)
 {
     printk("Entering COLLECT \n");
     afe_set_mode(AFE_MODE_COLLECT);
-    status_led_blink_start();
-}
-
-void collect_exit(void)
-{
-    status_led_blink_stop();
 }
 
 void pairing_entry(void)

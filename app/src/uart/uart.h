@@ -6,7 +6,7 @@
 #include <zephyr/kernel.h>
 
 #define CASE_LINK_SYNC  0xA5
-#define CASE_LINK_VERSION 0x01
+#define CASE_LINK_VERSION 0x67    /* 103. The case ignores this byte (CRC still covers it) */
 #define CASE_LINK_FRAME_LEN 7
 
 enum batt_level {

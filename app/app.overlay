@@ -4,6 +4,7 @@
 *
 */
 #include <zephyr/dt-bindings/led/led.h>
+#include <zephyr/dt-bindings/pwm/pwm.h>
 #include <zephyr/dt-bindings/regulator/npm13xx.h>
 
 / {
@@ -11,7 +12,8 @@
         ad5940-cs-gpios = <&gpio0 5 GPIO_ACTIVE_LOW>;   // 5 for to scale, 26 for test
         ad5940-int-gpios = <&gpio0 8 GPIO_ACTIVE_LOW>;
         ad5940-rst-gpios = <&gpio0 9 GPIO_ACTIVE_LOW>;
-        status-led-gpios = <&gpio0 30 GPIO_ACTIVE_HIGH>; // blinks in PREP / COLLECT
+        status-led-gpios = <&gpio0 30 GPIO_ACTIVE_HIGH>; // status LED. Not used: driven by PWM0 below
+        pwms = <&pwm0 0 PWM_MSEC(1) PWM_POLARITY_NORMAL>; // status LED breathing (states.c), 1 kHz
     };
 };
 
@@ -140,4 +142,19 @@
 
 &uicr {
     nfct-pins-as-gpios;
+};
+
+/* Status LED: the board puts PWM0 on the DK's LED1 (P0.17, inverted). Move it
+ * to P0.30, active high. */
+&pwm0_default {
+    group1 {
+        psels = <NRF_PSEL(PWM_OUT0, 0, 30)>;
+        /delete-property/ nordic,invert;
+    };
+};
+
+&pwm0_sleep {
+    group1 {
+        psels = <NRF_PSEL(PWM_OUT0, 0, 30)>;
+    };
 };

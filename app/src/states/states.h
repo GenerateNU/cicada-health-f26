@@ -148,7 +148,6 @@ void error_entry(void);
 /*** Transition Exit Functions ***/
 void charging_exit(void);
 void prep_exit(void);
-void collect_exit(void);
 void pairing_exit(system_state_t next);
 void connected_exit(void);
 void error_exit(void);
