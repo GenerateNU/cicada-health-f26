@@ -16,6 +16,7 @@
 #include "pmic_rails.h"
 
 #include <limits.h>
+#include <math.h>
 #include <zephyr/kernel.h>
 #include <zephyr/sys/atomic.h>
 #include <zephyr/sys/util.h>
@@ -24,15 +25,22 @@
 /* ---------------- Contact / removal detection (sensor stands in for the
  * photodiode; replace these two functions to use a real one) ---------------- */
 
-#define SENSOR_DIR_RISING   1   /* contact = current rises above SENSOR_CONTACT_NA */
-#define SENSOR_DIR_FALLING  0   /* contact = current falls below SENSOR_CONTACT_NA */
+#define SENSOR_DIR_RISING   1   /* removed = |I| falls below SENSOR_REMOVED_UA */
+#define SENSOR_DIR_FALLING  0   /* removed = |I| rises above SENSOR_REMOVED_UA */
 
+/* Contact (PREP -> COLLECT): the reading moves SENSOR_CONTACT_DELTA_UA or
+ * more away from the PREP baseline, up or down. The baseline is the first
+ * PREP sample (sensor not yet in the mouth). Compared on the raw AFE reading
+ * in uA (float), before ua_to_fixed() converts it to the stored
+ * uA * AFE_CURRENT_SCALE. */
+#define SENSOR_CONTACT_DELTA_UA   0.6f
+
+/* Removal (in COLLECT) is compared against the magnitude |I|, so it works
+ * whatever the sign of the sensor current (bias / electrode wiring). */
 /* PLACEHOLDER: set from bench readings in and out of the mouth. */
 #define SENSOR_CONTACT_DIRECTION  SENSOR_DIR_RISING
-/* PLACEHOLDER: contact threshold, nA. */
-#define SENSOR_CONTACT_NA         500
-/* PLACEHOLDER: removed threshold, nA. The gap to SENSOR_CONTACT_NA is the hysteresis. */
-#define SENSOR_REMOVED_NA         200
+/* Removed threshold, uA. */
+#define SENSOR_REMOVED_UA         0.0005f
 
 /* Consecutive samples past a threshold before an event is posted. */
 #define SENSOR_CONSECUTIVE_SAMPLES  2
@@ -41,34 +49,24 @@
  * still has to init and deliver a sample, then EVT_AFE_READY is posted on the
  * first sample whatever its value (PREP -> COLLECT). Set to 0 for real use. */
 #ifndef BYPASS_AFE_CONTACT
-#define BYPASS_AFE_CONTACT 1
+#define BYPASS_AFE_CONTACT 0
 #endif
 
 K_SEM_DEFINE(afe_irq_sem, 0, 1);
 
-#if SENSOR_CONTACT_DIRECTION == SENSOR_DIR_RISING
-BUILD_ASSERT(SENSOR_REMOVED_NA < SENSOR_CONTACT_NA,
-             "rising contact: SENSOR_REMOVED_NA must be below SENSOR_CONTACT_NA");
-#else
-BUILD_ASSERT(SENSOR_REMOVED_NA > SENSOR_CONTACT_NA,
-             "falling contact: SENSOR_REMOVED_NA must be above SENSOR_CONTACT_NA");
-#endif
-
-bool afe_sample_in_contact(int32_t nanoamps)
+bool afe_sample_in_contact(float microamps, float baseline_ua)
 {
-#if SENSOR_CONTACT_DIRECTION == SENSOR_DIR_RISING
-    return nanoamps > SENSOR_CONTACT_NA;
-#else
-    return nanoamps < SENSOR_CONTACT_NA;
-#endif
+    return fabsf(microamps - baseline_ua) >= SENSOR_CONTACT_DELTA_UA;
 }
 
-bool afe_sample_removed(int32_t nanoamps)
+bool afe_sample_removed(float microamps)
 {
+    float mag = fabsf(microamps);
+
 #if SENSOR_CONTACT_DIRECTION == SENSOR_DIR_RISING
-    return nanoamps < SENSOR_REMOVED_NA;
+    return mag < SENSOR_REMOVED_UA;
 #else
-    return nanoamps > SENSOR_REMOVED_NA;
+    return mag > SENSOR_REMOVED_UA;
 #endif
 }
 
@@ -213,17 +211,19 @@ hibernate:
     return -EIO;
 }
 
-static int32_t ua_to_na(float ua)
+/* uA (float) -> uA * AFE_CURRENT_SCALE (four decimal places), rounded and
+ * clamped to int32. */
+static int32_t ua_to_fixed(float ua)
 {
-    float na = ua * 1000.0f;
+    float v = ua * (float)AFE_CURRENT_SCALE;
 
-    if (na >= (float)INT32_MAX) {
+    if (v >= (float)INT32_MAX) {
         return INT32_MAX;
     }
-    if (na <= (float)INT32_MIN) {
+    if (v <= (float)INT32_MIN) {
         return INT32_MIN;
     }
-    return (int32_t)(na >= 0.0f ? na + 0.5f : na - 0.5f);
+    return (int32_t)(v >= 0.0f ? v + 0.5f : v - 0.5f);
 }
 
 void afe_thread(void *p1, void *p2, void *p3)
@@ -236,6 +236,8 @@ void afe_thread(void *p1, void *p2, void *p3)
     int contact_run = 0, removed_run = 0;
     bool posted = false;          /* READY / REMOVED already posted in this mode */
     bool flash_err_posted = false;
+    bool have_baseline = false;   /* PREP: baseline_ua is set */
+    float baseline_ua = 0.0f;     /* PREP: first sample, the contact reference */
     int64_t deadline = 0;
 
     while (1) {
@@ -247,6 +249,7 @@ void afe_thread(void *p1, void *p2, void *p3)
             removed_run = 0;
             posted = false;
             flash_err_posted = false;
+            have_baseline = false;   /* new baseline on every entry to PREP */
         }
 
         if (mode == AFE_MODE_OFF) {
@@ -332,29 +335,44 @@ void afe_thread(void *p1, void *p2, void *p3)
         const float *ua = (const float *)buf;
 
         for (uint32_t i = 0; i < count; i++) {
-            int32_t na = ua_to_na(ua[i]);
+            int32_t cur = ua_to_fixed(ua[i]);
             /* Oldest first: back-date older samples one period each. */
             uint32_t ts = now - (count - 1 - i) * AFE_SAMPLE_PERIOD_MS;
 
             if (mode == AFE_MODE_PREP) {
 #if BYPASS_AFE_CONTACT
                 if (!posted) {
-                    printk("AFE: contact check bypassed (%d nA)\n", na);
+                    printk("AFE: contact check bypassed (" AFE_CURRENT_FMT " uA)\n",
+                           AFE_CURRENT_ARGS(cur));
                     afe_post(EVT_AFE_READY);
                     posted = true;
                 }
 #else
-                contact_run = afe_sample_in_contact(na) ? contact_run + 1 : 0;
+                if (!have_baseline) {
+                    baseline_ua = ua[i];
+                    have_baseline = true;
+                    printk("PREP: baseline " AFE_CURRENT_FMT " uA\n",
+                           AFE_CURRENT_ARGS(cur));
+                }
+                contact_run = afe_sample_in_contact(ua[i], baseline_ua) ? contact_run + 1 : 0;
+                /* Bring-up: log every PREP sample to tune SENSOR_CONTACT_DELTA_UA. */
+                int32_t delta = ua_to_fixed(ua[i] - baseline_ua);
+                printk("PREP:  t=%u ms  i=" AFE_CURRENT_FMT " uA  d=" AFE_CURRENT_FMT
+                       " uA  (contact run %d/%d)\n",
+                       (unsigned int)ts, AFE_CURRENT_ARGS(cur), AFE_CURRENT_ARGS(delta),
+                       contact_run, SENSOR_CONSECUTIVE_SAMPLES);
                 if (!posted && contact_run >= SENSOR_CONSECUTIVE_SAMPLES) {
-                    printk("AFE: contact detected (%d nA)\n", na);
+                    printk("AFE: contact detected (" AFE_CURRENT_FMT " uA)\n",
+                           AFE_CURRENT_ARGS(cur));
                     afe_post(EVT_AFE_READY);
                     posted = true;
                 }
 #endif
             } else { /* AFE_MODE_COLLECT */
-                struct afe_record rec = { .timestamp_ms = ts, .current_na = na };
+                struct afe_record rec = { .timestamp_ms = ts, .current_ua_e4 = cur };
                 int rc = storage_write(&rec, sizeof(rec));
-                printk("COLLECT:  t=%u ms  i=%d nA \n", (unsigned int)rec.timestamp_ms, (int)rec.current_na);
+                printk("COLLECT:  t=%u ms  i=" AFE_CURRENT_FMT " uA\n",
+                       (unsigned int)rec.timestamp_ms, AFE_CURRENT_ARGS(rec.current_ua_e4));
 
                 if (rc != 0 && !flash_err_posted) {
                     printk("AFE: storage_write failed (%d)\n", rc);
@@ -362,9 +380,10 @@ void afe_thread(void *p1, void *p2, void *p3)
                     flash_err_posted = true;
                 }
 
-                removed_run = afe_sample_removed(na) ? removed_run + 1 : 0;
+                removed_run = afe_sample_removed(ua[i]) ? removed_run + 1 : 0;
                 if (!posted && removed_run >= SENSOR_CONSECUTIVE_SAMPLES) {
-                    printk("AFE: removal detected (%d nA)\n", na);
+                    printk("AFE: removal detected (" AFE_CURRENT_FMT " uA)\n",
+                           AFE_CURRENT_ARGS(cur));
                     afe_post(EVT_DEVICE_REMOVED);
                     posted = true;
                 }

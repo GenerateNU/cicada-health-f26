@@ -24,7 +24,12 @@
 
 /* skip stuff for testing*/
 #define SKIP_CHARGING 0
-#define SKIP_DOCK 1
+#define SKIP_DOCK 0
+/* 1 = leave IDLE for PREP right away (no dock/removal event needed), so the
+ * AFE starts up at boot. For AFE bring-up only. */
+#ifndef SKIP_IDLE
+#define SKIP_IDLE 0
+#endif
 
 #define STATE_STACK_SIZE    2048
 #define STATE_PRIORITY      4
@@ -37,8 +42,8 @@
 #define CHARGE_STACK_SIZE  2048
 #define CHARGE_PRIORITY    7
 
-/* How often the UART thread resends the status to the case (every state but
- * COLLECT, docked or not). Any change is also sent right away. */
+/* How often the UART thread resends the status to the case (every state,
+ * docked or not). Any change is also sent right away. */
 #define BATT_REPORT_PERIOD_S  1
 
 /* How often the charging thread reads the PMIC. */
@@ -130,6 +135,11 @@ void state_thread(void *p1, void *p2, void *p3)
          * boot until the first dock event). Removal -> PREP; EVT_IN_CASE
          * (boot docked) -> CHARGING. ── */
         case STATE_IDLE:
+        #if SKIP_IDLE
+            printk("SKIP_IDLE: going straight to PREP\n");
+            sm_transition(STATE_PREP);
+            break;
+        #endif
             k_msgq_get(&event_queue, &evt, K_FOREVER);
             if (evt == EVT_IN_CASE) {
                 sm_transition(STATE_CHARGING);
@@ -492,11 +502,9 @@ void uart_thread(void *p1, void *p2, void *p3)
 
         /* Sends every period, and right away when the status changes
          * (battery/charge from the charging thread, ble from ble.c, errors).
-         * Nothing is sent in COLLECT: a status change stays pending and goes
-         * out after COLLECT ends (at the latest with the next periodic report). */
-        if (sm_get_state() != STATE_COLLECT) {
-            case_link_flush(force);
-        }
+         * Sent in every state, COLLECT included: the case needs a frame to
+         * turn VBUS on, and docking (EVT_IN_CASE) is only seen once VBUS is up. */
+        case_link_flush(force);
 
         if (flags & REPORT_ACK) {
             post_event(EVT_BATT_REPORTED);  /* PAIRING may advertise now */

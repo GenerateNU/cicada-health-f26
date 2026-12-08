@@ -53,8 +53,8 @@ typedef enum {
 /* Defined in main.c */
 extern struct k_msgq event_queue;
 
-/* Case reporting (UART thread) runs in every state except COLLECT, where
- * nothing is sent. The semaphore wakes the UART thread for case link status
+/* Case reporting (UART thread) runs in every state, COLLECT included (the
+ * case needs a frame to turn VBUS on). The semaphore wakes the UART thread for case link status
  * changes (case_link_init()) and for battery_report_request(). Defined in
  * main.c. */
 extern struct k_sem batt_report_sem;

@@ -23,15 +23,18 @@ void afe_set_mode(enum afe_mode mode);
 void afe_thread(void *p1, void *p2, void *p3);
 
 /* Contact / removal detection from one sensor sample. Kept separate so a
- * real photodiode can replace them later. */
-bool afe_sample_in_contact(int32_t nanoamps);
-bool afe_sample_removed(int32_t nanoamps);
+ * real photodiode can replace them later. Take the raw AFE reading in uA
+ * (float, before it is converted to the stored uA * AFE_CURRENT_SCALE).
+ * Contact: the reading is SENSOR_CONTACT_DELTA_UA or more above or below
+ * baseline_ua (the first PREP sample). */
+bool afe_sample_in_contact(float microamps, float baseline_ua);
+bool afe_sample_removed(float microamps);
 
 /* ---------------- AFE module internal (afe/ files only) ---------------- */
 #include "ad5940.h"
 
 /* Time between sensor samples (wake-up timer period), in seconds. */
-#define AFE_SAMPLE_PERIOD_S   30.0f
+#define AFE_SAMPLE_PERIOD_S   2.0f
 
 /* The wake-up timer count register is 20 bits wide. */
 #define AFE_WUPT_MAX_COUNT    1048575UL

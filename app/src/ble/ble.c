@@ -376,8 +376,8 @@ int send_storage_data(void) {
         }
 
         memcpy(&r, buf, sizeof(r));
-        message = snprintk(str, sizeof(str), "t=%u i=%d",
-                     r.timestamp_ms, r.current_na);
+        message = snprintk(str, sizeof(str), "t=%u i=" AFE_CURRENT_FMT,
+                     r.timestamp_ms, AFE_CURRENT_ARGS(r.current_ua_e4));
         do{
             err = bt_gatt_notify(conn, &pmic_service.attrs[1], str, message);
             if (err == -ENOMEM) {

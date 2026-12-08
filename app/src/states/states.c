@@ -536,6 +536,7 @@ void connected_exit(void)
     /* Transfer finished or failed: drop the link. The EVT_BLE_DISCONNECTED
      * this causes arrives in CHARGING / ERROR and is ignored there. On a lost
      * link (-> PAIRING) there is no connection left and this does nothing. */
+    k_sleep(K_SECONDS(10)); 
     ble_disconnect();
 }
 

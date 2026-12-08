@@ -66,7 +66,7 @@ void case_link_update_error(uint8_t mask, bool set);
 
 /*
  * UART thread only. Sends one frame if the status changed (or `force`),
- * docked or not. The UART thread does not call it in COLLECT.
+ * docked or not, in every state.
  */
 void case_link_flush(bool force);
 
