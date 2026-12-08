@@ -23,9 +23,12 @@ void afe_set_mode(enum afe_mode mode);
 void afe_thread(void *p1, void *p2, void *p3);
 
 /* Contact / removal detection from one sensor sample. Kept separate so a
- * real photodiode can replace them later. */
-bool afe_sample_in_contact(int32_t nanoamps);
-bool afe_sample_removed(int32_t nanoamps);
+ * real photodiode can replace them later. Take the raw AFE reading in uA
+ * (float, before it is converted to the stored uA * AFE_CURRENT_SCALE).
+ * Contact: the reading is SENSOR_CONTACT_DELTA_UA or more above or below
+ * baseline_ua (the first PREP sample). */
+bool afe_sample_in_contact(float microamps, float baseline_ua);
+bool afe_sample_removed(float microamps);
 
 /* ---------------- AFE module internal (afe/ files only) ---------------- */
 #include "ad5940.h"

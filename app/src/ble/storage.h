@@ -12,9 +12,19 @@ struct pmic_record {
     int16_t  ibat_ma;        // battery current in mA (negative = discharging)
 } __packed;
 
+/* AFE current is stored as fixed point: uA * AFE_CURRENT_SCALE, i.e. four
+ * decimal places of uA (1 count = 0.0001 uA = 0.1 nA). */
+#define AFE_CURRENT_SCALE  10000
+
+/* printk/snprintk helpers: "%s%d.%04d uA" with AFE_CURRENT_ARGS(x). */
+#define AFE_CURRENT_FMT      "%s%d.%04d"
+#define AFE_CURRENT_ARGS(x)  ((x) < 0 ? "-" : ""), \
+                             (int)(((x) < 0 ? -(int64_t)(x) : (int64_t)(x)) / AFE_CURRENT_SCALE), \
+                             (int)(((x) < 0 ? -(int64_t)(x) : (int64_t)(x)) % AFE_CURRENT_SCALE)
+
 struct afe_record {
     uint32_t timestamp_ms;   // k_uptime_get_32() when the sample was taken
-    int32_t  current_na;     // sensor current in nanoamps
+    int32_t  current_ua_e4;  // sensor current, uA * AFE_CURRENT_SCALE
 } __packed;
 
 int storage_init(void);

@@ -15,6 +15,9 @@ Analog Devices Software License Agreement.
  
 *****************************************************************************/
 #include "amperometric.h"
+#include <math.h>
+#include <stdbool.h>
+#include <zephyr/sys/printk.h>
 
 /* Max time AppAMPInit() waits for the init sequence to end (ENDSEQ). */
 #define AMP_INIT_ENDSEQ_TIMEOUT_MS  100
@@ -286,9 +289,31 @@ static AD5940Err AppAMPSeqMeasureGen(void)
     return error; /* Error */
   return AD5940ERR_OK;
 }
+/* Nominal internal LPTIA RTIA in ohms, indexed by LPTIARTIA_xxx. */
+static const float lptia_rtia_nominal_ohm[] = {
+  [LPTIARTIA_OPEN] = 0.0f,      [LPTIARTIA_200R] = 200.0f,
+  [LPTIARTIA_1K]   = 1000.0f,   [LPTIARTIA_2K]   = 2000.0f,
+  [LPTIARTIA_3K]   = 3000.0f,   [LPTIARTIA_4K]   = 4000.0f,
+  [LPTIARTIA_6K]   = 6000.0f,   [LPTIARTIA_8K]   = 8000.0f,
+  [LPTIARTIA_10K]  = 10000.0f,  [LPTIARTIA_12K]  = 12000.0f,
+  [LPTIARTIA_16K]  = 16000.0f,  [LPTIARTIA_20K]  = 20000.0f,
+  [LPTIARTIA_24K]  = 24000.0f,  [LPTIARTIA_30K]  = 30000.0f,
+  [LPTIARTIA_32K]  = 32000.0f,  [LPTIARTIA_40K]  = 40000.0f,
+  [LPTIARTIA_48K]  = 48000.0f,  [LPTIARTIA_64K]  = 64000.0f,
+  [LPTIARTIA_85K]  = 85000.0f,  [LPTIARTIA_96K]  = 96000.0f,
+  [LPTIARTIA_100K] = 100000.0f, [LPTIARTIA_120K] = 120000.0f,
+  [LPTIARTIA_128K] = 128000.0f, [LPTIARTIA_160K] = 160000.0f,
+  [LPTIARTIA_196K] = 196000.0f, [LPTIARTIA_256K] = 256000.0f,
+  [LPTIARTIA_512K] = 512000.0f,
+};
+
+/* A calibrated magnitude further than this from nominal is rejected. The
+ * internal RTIA tolerance is well inside this. */
+#define RTIA_CAL_MAX_DEVIATION  0.3f
+
 static AD5940Err AppAMPRtiaCal(void)
 {
-fImpPol_Type RtiaCalValue;  /* Calibration result */
+fImpPol_Type RtiaCalValue = {0};  /* Calibration result */
   LPRTIACal_Type lprtia_cal;
   AD5940_StructInit(&lprtia_cal, sizeof(lprtia_cal));
 
@@ -305,9 +330,27 @@ fImpPol_Type RtiaCalValue;  /* Calibration result */
   lprtia_cal.LpTiaRtia = AppAMPCfg.LptiaRtiaSel;
   lprtia_cal.LpAmpPwrMod = LPAMPPWR_NORM;
   lprtia_cal.bWithCtia = bFALSE;
-  AD5940_LPRtiaCal(&lprtia_cal, &RtiaCalValue);
+  AD5940Err err = AD5940_LPRtiaCal(&lprtia_cal, &RtiaCalValue);
+
+  float nominal = 0.0f;
+  if (AppAMPCfg.LptiaRtiaSel < sizeof(lptia_rtia_nominal_ohm) / sizeof(lptia_rtia_nominal_ohm[0])) {
+    nominal = lptia_rtia_nominal_ohm[AppAMPCfg.LptiaRtiaSel];
+  }
+
+  float mag = RtiaCalValue.Magnitude;
+  bool valid = (err == AD5940ERR_OK) && isfinite(mag) && nominal > 0.0f &&
+               fabsf(mag - nominal) <= nominal * RTIA_CAL_MAX_DEVIATION;
+
+  printk("AFE: RTIA cal err=%d mag=%d ohm (nominal %d ohm)%s\n",
+         (int)err, (int)mag, (int)nominal,
+         valid ? "" : " -> INVALID, using nominal");
+
+  if (!valid) {
+    RtiaCalValue.Magnitude = nominal;
+    RtiaCalValue.Phase = 0.0f;
+  }
   AppAMPCfg.RtiaCalValue = RtiaCalValue;
- 
+
   return AD5940ERR_OK;
 }
 /* This function provide application initialize.   */
