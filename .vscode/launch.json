@@ -1,0 +1,58 @@
+{
+    // Cortex-Debug + SEGGER J-Link for the wearable (nRF52832).
+    // Needs JLinkGDBServerCLExe on PATH (SEGGER J-Link Software Pack), or set
+    // "cortex-debug.JLinkGDBServerPath.osx" in your user settings.
+    "version": "0.2.0",
+    "configurations": [
+        {
+            // Builds, flashes over J-Link, resets, stops at main().
+            "name": "Wearable: J-Link debug",
+            "type": "cortex-debug",
+            "request": "launch",
+            "servertype": "jlink",
+            "device": "nRF52832_xxAA",
+            "interface": "swd",
+            "cwd": "${workspaceFolder}",
+            "executable": "${userHome}/build-wearable/app/zephyr/zephyr.elf",
+            // Flash the signed image: MCUboot won't boot the unsigned ELF. MCUboot itself
+            // must already be on the chip (run "Wearable: flash (J-Link)" once).
+            "loadFiles": ["${userHome}/build-wearable/app/zephyr/zephyr.signed.hex"],
+            "armToolchainPath": "${userHome}/zephyr-sdk-0.17.4/arm-zephyr-eabi/bin",
+            "toolchainPrefix": "arm-zephyr-eabi",
+            "svdFile": "${userHome}/zephyrproject/modules/hal/nordic/nrfx/mdk/nrf52.svd",
+            "rtos": "Zephyr",
+            "runToEntryPoint": "main",
+            "preLaunchTask": "Wearable: build",
+            "rttConfig": {
+                "enabled": true,
+                "address": "auto",
+                "decoders": [
+                    { "label": "RTT console", "port": 0, "type": "console" }
+                ]
+            }
+        },
+        {
+            // Attaches to whatever is running. No flash, no reset.
+            // The ELF in ~/build-wearable must match what's on the chip.
+            "name": "Wearable: J-Link attach",
+            "type": "cortex-debug",
+            "request": "attach",
+            "servertype": "jlink",
+            "device": "nRF52832_xxAA",
+            "interface": "swd",
+            "cwd": "${workspaceFolder}",
+            "executable": "${userHome}/build-wearable/app/zephyr/zephyr.elf",
+            "armToolchainPath": "${userHome}/zephyr-sdk-0.17.4/arm-zephyr-eabi/bin",
+            "toolchainPrefix": "arm-zephyr-eabi",
+            "svdFile": "${userHome}/zephyrproject/modules/hal/nordic/nrfx/mdk/nrf52.svd",
+            "rtos": "Zephyr",
+            "rttConfig": {
+                "enabled": true,
+                "address": "auto",
+                "decoders": [
+                    { "label": "RTT console", "port": 0, "type": "console" }
+                ]
+            }
+        }
+    ]
+}

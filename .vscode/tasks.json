@@ -1,0 +1,41 @@
+{
+    // Wearable (nRF52832) build/flash over J-Link.
+    // Build dir is ~/build-wearable: outside Google Drive, and separate from the charging case's ~/build.
+    // Commands run from ~/zephyrproject so west finds its workspace.
+    "version": "2.0.0",
+    "options": {
+        "cwd": "${userHome}/zephyrproject"
+    },
+    "tasks": [
+        {
+            // Incremental build. Configures the build dir first if it isn't a sysbuild (MCUboot) build yet.
+            "label": "Wearable: build",
+            "type": "shell",
+            "command": "if [ -f \"$HOME/build-wearable/domains.yaml\" ]; then west build -d \"$HOME/build-wearable\"; else west build -p always --sysbuild -b nrf52dk/nrf52832 -d \"$HOME/build-wearable\" \"${workspaceFolder}/app\" -- -DEXTRA_CONF_FILE=debug.conf -DBOARD_FLASH_RUNNER=jlink -DBOARD_DEBUG_RUNNER=jlink; fi",
+            "group": { "kind": "build", "isDefault": true },
+            "problemMatcher": ["$gcc"]
+        },
+        {
+            // Clean rebuild. Use after switching branches or editing prj.conf / debug.conf / app.overlay.
+            "label": "Wearable: pristine build",
+            "type": "shell",
+            "command": "west build -p always --sysbuild -b nrf52dk/nrf52832 -d \"$HOME/build-wearable\" \"${workspaceFolder}/app\" -- -DEXTRA_CONF_FILE=debug.conf -DBOARD_FLASH_RUNNER=jlink -DBOARD_DEBUG_RUNNER=jlink",
+            "group": "build",
+            "problemMatcher": ["$gcc"]
+        },
+        {
+            "label": "Wearable: flash (J-Link)",
+            "type": "shell",
+            "command": "west flash -d \"$HOME/build-wearable\" --runner jlink",
+            "dependsOn": "Wearable: build",
+            "problemMatcher": []
+        },
+        {
+            // Reads the RTT console without halting or resetting the target.
+            "label": "Wearable: RTT console (J-Link)",
+            "type": "shell",
+            "command": "west rtt -d \"$HOME/build-wearable\" --runner jlink",
+            "problemMatcher": []
+        }
+    ]
+}
