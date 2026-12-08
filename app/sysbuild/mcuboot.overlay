@@ -1,0 +1,12 @@
+/* Replaces MCUboot's own app.overlay, so its chosen node is copied here. */
+/ {
+    chosen {
+        zephyr,code-partition = &boot_partition;
+    };
+};
+
+/* Same fix as app/app.overlay: this board has no DC/DC inductor. MCUboot runs
+ * first and Zephyr never clears DCDCEN once set, so MCUboot must use LDO too. */
+&reg {
+    regulator-initial-mode = <NRF5X_REG_MODE_LDO>;
+};

@@ -12,4 +12,6 @@ manifest:
           - cmsis
           - cmsis_6
           - hal_nordic
+          - mbedtls
+          - mcuboot
           - segger
