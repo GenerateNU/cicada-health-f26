@@ -24,7 +24,7 @@
 
 /* skip stuff for testing*/
 #define SKIP_CHARGING 0
-#define SKIP_DOCK 1
+#define SKIP_DOCK 0
 
 #define STATE_STACK_SIZE    2048
 #define STATE_PRIORITY      4

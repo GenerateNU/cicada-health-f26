@@ -31,7 +31,7 @@ bool afe_sample_removed(int32_t nanoamps);
 #include "ad5940.h"
 
 /* Time between sensor samples (wake-up timer period), in seconds. */
-#define AFE_SAMPLE_PERIOD_S   30.0f
+#define AFE_SAMPLE_PERIOD_S   2.0f
 
 /* The wake-up timer count register is 20 bits wide. */
 #define AFE_WUPT_MAX_COUNT    1048575UL
